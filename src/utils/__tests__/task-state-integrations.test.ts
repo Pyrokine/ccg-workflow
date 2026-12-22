@@ -1,5 +1,6 @@
 import fs from 'fs-extra'
 import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -50,6 +51,80 @@ describe('default OpenSpec task authority', () => {
     expect(implementation).toContain('--mode authority --role implement')
     expect(implementation).toContain('PostToolUse Hook refreshes authority')
     expect(implementation).toContain('unlink them one at a time with `unlink-spec`')
+  })
+})
+
+describe('linked installation Hooks', () => {
+  it('refreshes changed templates, restores routing and reports a changed checkout', async () => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'ccg-linked-hooks-'))
+    try {
+      const sourceRoot = join(root, 'source')
+      const installDir = join(root, 'install')
+      const runtime = join(installDir, 'hooks', 'ccg')
+      const metadataPath = join(installDir, '.ccg', 'local-source.json')
+      const inputPath = join(sourceRoot, 'template.md')
+      const renderedPath = join(installDir, '.ccg', 'rendered.md')
+      await fs.copy(hooksDir, join(sourceRoot, 'templates', 'hooks'))
+      await fs.ensureDir(join(installDir, 'hooks'))
+      await fs.symlink(
+        join(sourceRoot, 'templates', 'hooks'),
+        runtime,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      )
+      await fs.writeFile(inputPath, 'Original instructions\n')
+      const stat = await fs.stat(inputPath)
+      await fs.outputJson(metadataPath, {
+        schemaVersion: 1,
+        sourceRoot,
+        hookConfig: { installDir, backend: 'grok', frontend: 'claude', models: { grok: 'linked-fixture-model' } },
+        inputs: [{ path: inputPath, mtimeMs: stat.mtimeMs, size: stat.size }],
+      })
+      await fs.outputFile(
+        join(sourceRoot, 'bin', 'link-local.mjs'),
+        `import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+assert(process.argv.includes('--refresh-if-linked'));
+const installDir = process.argv[process.argv.indexOf('--install-dir') + 1];
+const metadataPath = path.join(installDir, '.ccg', 'local-source.json');
+const local = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+fs.writeFileSync(path.join(installDir, '.ccg', 'rendered.md'), fs.readFileSync(local.inputs[0].path));
+local.inputs = local.inputs.map(({ path }) => {
+  const { mtimeMs, size } = fs.statSync(path);
+  return { path, mtimeMs, size };
+});
+local.refreshCount = (local.refreshCount || 0) + 1;
+delete local.refreshPending;
+fs.writeFileSync(metadataPath, JSON.stringify(local));
+`
+      )
+      const input = { cwd: root, session_id: 'linked-hook-session', permission_mode: 'bypassPermissions' }
+      const prompt = () =>
+        runScript(join(runtime, 'workflow-state.js'), [], { ...input, hook_event_name: 'UserPromptSubmit' }, root)
+      expectSuccess(prompt())
+      expect(await fs.pathExists(renderedPath)).toBe(false)
+      await fs.writeFile(inputPath, 'Updated linked instructions\n')
+      expectSuccess(prompt())
+      expect(await fs.readFile(renderedPath, 'utf8')).toBe('Updated linked instructions\n')
+      expect((await fs.readJson(metadataPath)).refreshCount).toBe(1)
+      expectSuccess(runScript(join(runtime, 'session-start.js'), [], input, root))
+      expect((await fs.readJson(metadataPath)).refreshCount).toBe(1)
+      await fs.writeJson(metadataPath, { ...(await fs.readJson(metadataPath)), refreshPending: true })
+      expectSuccess(runScript(join(runtime, 'session-start.js'), [], input, root))
+      expect((await fs.readJson(metadataPath)).refreshCount).toBe(2)
+      const routing = hookOutput(
+        runScript(join(runtime, 'skill-router.js'), [], { ...input, prompt: '请双模型分析当前项目' }, root)
+      )
+      expect(routing.additionalContext).toContain('--grok-model')
+      expect(routing.additionalContext).toContain('linked-fixture-model')
+      const otherSource = join(root, 'other-source')
+      await fs.ensureDir(join(otherSource, 'templates', 'hooks'))
+      await fs.writeJson(metadataPath, { ...(await fs.readJson(metadataPath)), sourceRoot: otherSource })
+      expect(hookOutput(prompt()).additionalContext).toContain('LOCAL_SOURCE_CHANGED')
+      expect((await fs.readJson(metadataPath)).refreshCount).toBe(2)
+    } finally {
+      await fs.remove(root)
+    }
   })
 })
 

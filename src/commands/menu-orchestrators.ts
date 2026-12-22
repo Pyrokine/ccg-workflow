@@ -219,7 +219,6 @@ async function confirmCodexInstall(isZh: boolean): Promise<boolean> {
   console.log()
   console.log(isZh ? '  将安装:' : '  Will install:')
   console.log('    ~/.codex/AGENTS.md              — merged CCG orchestration block')
-  console.log('    ~/.codex/config.toml             — preserved; sponsor providers registered only')
   console.log('    ~/.codex/hooks.json + hooks/     — merged session-aware task Hook')
   console.log('    ~/.codex/agents/ccg-*.toml       — research, implementation and review roles')
   console.log()

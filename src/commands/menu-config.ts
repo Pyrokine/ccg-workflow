@@ -5,8 +5,6 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'pathe'
 import { i18n } from '../i18n'
-
-import { getSponsor, promptSponsorMenuKey, sponsorInquirerChoices } from '../utils/sponsors'
 import type { ClaudeSettings } from './command-settings'
 import { configureApiDefaults } from './command-settings'
 
@@ -44,7 +42,6 @@ export async function configApi(): Promise<void> {
       choices: [
         { name: `${ansis.green('●')} ${i18n.t('menu:api.officialOption')}`, value: 'official' },
         { name: `${ansis.cyan('●')} ${i18n.t('menu:api.thirdPartyOption')}`, value: 'thirdparty' },
-        ...sponsorInquirerChoices('menu'),
       ],
     },
   ])
@@ -127,7 +124,6 @@ async function applyApiProvider(
   apiProvider: string,
   currentUrl: string | undefined
 ): Promise<void> {
-  const sponsor = getSponsor(apiProvider)
   if (apiProvider === 'official') {
     // Clear third-party config, let Claude Code use official auth
     if (!settings.env) {
@@ -135,14 +131,6 @@ async function applyApiProvider(
     }
     delete settings.env.ANTHROPIC_BASE_URL
     delete settings.env.ANTHROPIC_AUTH_TOKEN
-    delete settings.env.ANTHROPIC_API_KEY
-  } else if (sponsor) {
-    const key = await promptSponsorMenuKey(sponsor)
-    if (!settings.env) {
-      settings.env = {}
-    }
-    settings.env.ANTHROPIC_BASE_URL = sponsor.anthropicBaseUrl
-    settings.env.ANTHROPIC_AUTH_TOKEN = key
     delete settings.env.ANTHROPIC_API_KEY
   } else {
     const answers = await inquirer.prompt([

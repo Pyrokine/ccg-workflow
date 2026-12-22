@@ -6,14 +6,11 @@ import { i18n } from '../i18n'
 import type { ModelRouting } from '../types'
 import { createDefaultConfig, ensureCcgDir, writeCcgConfig } from '../utils/config'
 import {
-  configureSponsorForCodex,
-  getSponsor,
   installAceTool,
   installContextWeaver,
   installFastContext,
   installMcpServer,
   installWorkflows,
-  sponsorCopy,
   syncMcpToCodex,
   writeFastContextPrompt,
 } from '../utils/installer'
@@ -122,25 +119,6 @@ async function saveApiSettings(state: InitState, settingsPath: string): Promise<
   }
 }
 
-async function configureSponsorCodex(state: InitState): Promise<void> {
-  if (state.sponsorWireCodex && state.sponsorId) {
-    const sponsor = getSponsor(state.sponsorId)
-    const codexApi = await configureSponsorForCodex(state.sponsorId, state.sponsorActivateCodex)
-    console.log()
-    if (codexApi.success && sponsor) {
-      const copy = sponsorCopy(sponsor)
-      console.log(`    ${ansis.green('✓')} Codex ${ansis.gray(`→ ${codexApi.configPath}`)}`)
-      console.log(`      ${ansis.gray(i18n.t('init:api.sponsorCodexEnvHint', copy))}`)
-      console.log(`      ${ansis.cyan(`export ${sponsor.codex.env_key}="<your-${sponsor.id}-api-key>"`)}`)
-      if (!codexApi.active) {
-        console.log(`      ${ansis.gray(i18n.t('init:api.sponsorCodexNotActive', copy))}`)
-      }
-    } else {
-      console.log(`    ${ansis.yellow('!')} ${codexApi.message}`)
-    }
-  }
-}
-
 async function installSearchMcp(state: InitState, spinner: Spinner): Promise<void> {
   // Install grok-search MCP if requested
   if (state.wantGrokSearch && (state.tavilyKey || state.firecrawlKey || state.grokApiUrl || state.grokApiKey)) {
@@ -246,7 +224,6 @@ export async function installInit(state: InitState, routing: ModelRouting): Prom
     await installRetrievalMcps(state, spinner)
     const settingsPath = join(state.installDir, 'settings.json')
     await saveApiSettings(state, settingsPath)
-    await configureSponsorCodex(state)
     // Always install codeagent-wrapper auto-approve via permissions.allow
     await installHook(settingsPath)
     console.log()

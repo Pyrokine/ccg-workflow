@@ -18,27 +18,31 @@ const dshPackage = fs.readJsonSync(join(ROOT, 'dsh-ccg/package.json'))
  * or a broken skills path — these assertions do.
  */
 describe('plugin manifests — native marketplace install', () => {
-  it('marketplace declares exactly the ccg plugin, sourced from the repo root', () => {
+  const entry = marketplace.plugins[0]
+
+  it('installs just the skills tree from the marketplace', () => {
     expect(marketplace.name).toBe('ccg')
     expect(marketplace.plugins).toHaveLength(1)
-    expect(marketplace.plugins[0].name).toBe('ccg')
-    // source "." = the whole repo is the plugin root; plugin.json's `skills`
-    // field then points at templates/skills without exposing templates/commands
-    // (which carry unresolved {{FRONTEND_PRIMARY}}-style placeholders).
-    expect(marketplace.plugins[0].source).toBe('.')
+    expect(entry).toMatchObject({ name: 'ccg', source: './templates/skills', strict: false })
+    expect(plugin.name).toBe(entry.name)
+    for (const key of ['bin', 'commands', 'agents', 'hooks']) {
+      expect(entry[key]).toBeUndefined()
+      expect(plugin[key]).toBeUndefined()
+      expect(fs.existsSync(join(SKILLS_DIR, key))).toBe(false)
+    }
   })
 
-  it('plugin.json points skills at a directory that exists', () => {
-    expect(plugin.name).toBe('ccg')
-    expect(plugin.skills).toBe('./templates/skills')
-    expect(fs.existsSync(join(ROOT, plugin.skills))).toBe(true)
-  })
-
-  it('plugin.json declares NO commands/agents path', () => {
-    // Declaring them would replace the (empty) default scan with templates/*,
-    // leaking placeholder-laden command templates into the plugin. Skills-only.
-    expect(plugin.commands).toBeUndefined()
-    expect(plugin.agents).toBeUndefined()
+  it('declares each public skill explicitly for marketplace and direct loading', () => {
+    // A directory with its own SKILL.md stops discovery at that file.
+    const paths = (entry.skills as string[]).map((path) => join(ROOT, entry.source, path, 'SKILL.md'))
+    expect(plugin.skills.map((path: string) => join(ROOT, path, 'SKILL.md'))).toEqual(paths)
+    const expected = collectSkills(SKILLS_DIR)
+      .filter(({ relPath }) => !relPath.startsWith('impeccable/') && !relPath.startsWith('domains/frontend-design/'))
+      .filter(({ relPath }) => !['domains/security', 'tools/override-refusal'].includes(relPath))
+      .map(({ skillPath }) => skillPath)
+    expect(paths.sort()).toEqual(expected.sort())
+    expect(paths).toContain(join(SKILLS_DIR, 'tools/verify-quality/SKILL.md'))
+    expect(paths).toContain(join(SKILLS_DIR, 'domains/frontend-design/SKILL.md'))
   })
 
   it('keeps the private package and plugin versions in sync', () => {

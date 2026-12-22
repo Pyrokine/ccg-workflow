@@ -17,13 +17,7 @@ export const CODEX_MANAGED_FILES = [
   'hooks/ccg-workflow.py',
   ...TASK_STATE_RUNTIME_FILES.map((file) => `hooks/ccg/${file}`),
 ]
-export const CODEX_BACKUP_FILES = [
-  'AGENTS.md',
-  'config.toml',
-  'hooks.json',
-  ...CODEX_MANAGED_FILES,
-  CODEX_MODE_MANIFEST,
-]
+export const CODEX_BACKUP_FILES = ['AGENTS.md', 'hooks.json', ...CODEX_MANAGED_FILES, CODEX_MODE_MANIFEST]
 
 export type JsonRecord = Record<string, unknown>
 
@@ -173,7 +167,7 @@ export async function removeRegularCodexFile(path: string): Promise<boolean> {
   return true
 }
 
-export async function createCodexBackup(codexHome: string): Promise<CodexBackup> {
+export async function createCodexBackup(codexHome: string, includeConfig = false): Promise<CodexBackup> {
   const ccgDir = join(codexHome, '.ccg')
   const backupsDir = join(ccgDir, 'backups')
   await ensureSafeCodexDirectory(ccgDir)
@@ -185,7 +179,8 @@ export async function createCodexBackup(codexHome: string): Promise<CodexBackup>
   await ensureSafeCodexDirectory(filesPath)
 
   const entries: CodexBackupEntry[] = []
-  for (const relativePath of CODEX_BACKUP_FILES) {
+  const files = includeConfig ? [...CODEX_BACKUP_FILES, 'config.toml'] : CODEX_BACKUP_FILES
+  for (const relativePath of files) {
     const source = join(codexHome, relativePath)
     const current = await lstatOptional(source)
     if (!current) {

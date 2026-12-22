@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { init } from '../../commands/init'
+import { configApi } from '../../commands/menu-config'
 import type { CcgConfig } from '../../types'
 import { createDefaultConfig, createDefaultRouting } from '../config'
 import { injectConfigVariables } from '../installer-template'
@@ -12,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   install: vi.fn(),
   prompt: vi.fn(),
   pathExists: vi.fn(),
+  readSettings: vi.fn(),
+  writeSettings: vi.fn(),
   installedNames: vi.fn(),
   spinnerFailed: vi.fn(),
   spinnerSucceeded: vi.fn(),
@@ -24,9 +27,23 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('inquirer', () => ({ default: { prompt: mocks.prompt, Separator: class {} } }))
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof import('node:os')>()),
+  homedir: () => '/tmp/ccg-init-test',
+}))
 vi.mock('fs-extra', async () => {
   const actual = await vi.importActual<{ default: typeof import('fs-extra') }>('fs-extra')
-  return { default: { ...actual.default, pathExists: mocks.pathExists, writeJSON: vi.fn() } }
+  return {
+    default: {
+      ...actual.default,
+      pathExists: mocks.pathExists,
+      ensureDir: vi.fn(),
+      readJson: mocks.readSettings,
+      readJSON: mocks.readSettings,
+      writeJson: mocks.writeSettings,
+      writeJSON: mocks.writeSettings,
+    },
+  }
 })
 vi.mock('ora', () => ({
   default: () => ({
@@ -53,16 +70,12 @@ vi.mock('../installer', () => ({
   getCoreCommandIds: () => ['go'],
   getAllCommandIds: () => ['go', 'plan'],
   installWorkflows: mocks.install,
-  sponsorInquirerChoices: () => [],
   showBinaryDownloadWarning: vi.fn(),
-  configureSponsorForCodex: vi.fn(),
-  getSponsor: vi.fn(),
   installAceTool: mocks.installAceTool,
   installAceToolRs: vi.fn(),
   installContextWeaver: mocks.installContextWeaver,
   installFastContext: mocks.installFastContext,
   installMcpServer: mocks.installMcp,
-  promptSponsorInit: vi.fn(),
   syncMcpToCodex: mocks.syncMcp,
   writeFastContextPrompt: vi.fn(),
 }))
@@ -138,6 +151,78 @@ function promptNames() {
 }
 
 const performanceAnswers = [{ perfMode: 'lite' }, { versionMode: 'v3' }, { skillsMode: 'legacy' }]
+
+describe('Claude API configuration', () => {
+  const existing = {
+    ANTHROPIC_BASE_URL: 'https://existing.invalid',
+    ANTHROPIC_AUTH_TOKEN: 'fixture-original',
+    ANTHROPIC_API_KEY: 'fixture-legacy',
+    CUSTOM: 'keep',
+  }
+
+  beforeEach(() => {
+    mocks.pathExists.mockImplementation(async (path: string) => path.endsWith('/settings.json'))
+    mocks.readSettings.mockImplementation(async () => {
+      const saved = mocks.writeSettings.mock.calls.at(-1)?.[1]
+      return saved ?? { env: { ...existing } }
+    })
+  })
+
+  it.each([
+    {
+      source: 'init',
+      configure: () => init({ skipMcp: true }),
+      choices: ['official', 'thirdparty', 'skip', '__ccg_cancel__'],
+    },
+    { source: 'menu', configure: configApi, choices: ['official', 'thirdparty'] },
+  ])('offers no preset proxies and saves the custom URL and key in $source', async ({ configure, choices }) => {
+    answerInitQuestions()
+    mocks.prompt
+      .mockResolvedValueOnce({ apiProvider: 'thirdparty' })
+      .mockResolvedValueOnce({ url: ' https://example.invalid ', key: ' fixture-key ' })
+    await configure()
+
+    const [[provider], [url, key]] = mocks.prompt.mock.calls.map(([questions]) => questions)
+    expect(provider.choices.map((choice: { value?: string }) => choice.value).filter(Boolean)).toEqual(choices)
+    expect(url.name).toBe('url')
+    expect(key).toMatchObject({ name: 'key', type: 'password', mask: '*' })
+    const env = mocks.writeSettings.mock.calls.at(-1)![1].env
+    expect(env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://example.invalid',
+      ANTHROPIC_AUTH_TOKEN: 'fixture-key',
+      CUSTOM: 'keep',
+    })
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY')
+  })
+
+  it('clears third-party credentials only when official login is selected in the menu', async () => {
+    answerInitSequence([{ apiProvider: 'official' }])
+    await configApi()
+    const env = mocks.writeSettings.mock.calls[0][1].env
+    expect(env.CUSTOM).toBe('keep')
+    expect(env).not.toHaveProperty('ANTHROPIC_BASE_URL')
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY')
+    expect(env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN')
+  })
+
+  it('discards pending credentials when going back and skipping API configuration', async () => {
+    answerInitQuestions()
+    mocks.prompt
+      .mockResolvedValueOnce({ apiProvider: 'thirdparty' })
+      .mockResolvedValueOnce({ url: 'https://example.invalid', key: 'fixture-key' })
+      .mockResolvedValueOnce({ selectedFrontend: '__ccg_back__' })
+    await init({ skipMcp: true })
+    expect(mocks.writeSettings.mock.calls.at(-1)![1].env).toEqual(existing)
+  })
+
+  it('cancels API selection without writing settings or installing workflows', async () => {
+    answerInitSequence([{ apiProvider: '__ccg_cancel__' }])
+    await init({ skipMcp: true })
+    expect(mocks.writeSettings).not.toHaveBeenCalled()
+    expect(mocks.writeConfig).not.toHaveBeenCalled()
+    expect(mocks.install).not.toHaveBeenCalled()
+  })
+})
 
 describe('init interactive navigation', () => {
   it('returns from the model step to API selection before continuing installation', async () => {

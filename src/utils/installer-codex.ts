@@ -2,7 +2,6 @@ import fs from 'fs-extra'
 import { homedir } from 'node:os'
 import { join } from 'pathe'
 import { normalizeRoutingForInstall, readCcgConfig } from './config'
-import { configureAllSponsorsForCodex } from './installer-codex-api'
 import {
   asRecord,
   assertCodexModeFeatures,
@@ -33,7 +32,6 @@ import {
 import { buildCodexModeManifest, isCodexSponsorProvider, parseCodexModeManifest } from './installer-codex-manifest'
 import type { InstallConfig } from './installer-context'
 import { injectHookConfig, PACKAGE_ROOT } from './installer-template'
-import { SPONSORS } from './sponsors'
 
 async function createCodexInstallConfig(): Promise<InstallConfig> {
   const config = await readCcgConfig()
@@ -154,12 +152,6 @@ async function verifyCodexProviders(codexHome: string, activeProvider: unknown):
   const configFile = await readOptionalCodexFile(join(codexHome, 'config.toml'))
   const config = parseCodexConfig(configFile?.content ?? null)
   assertCodexModeFeatures(config)
-  const providers = asRecord(config.model_providers)
-  for (const sponsor of SPONSORS) {
-    if (!providers || !Object.prototype.hasOwnProperty.call(providers, sponsor.id)) {
-      throw new Error(`Codex mode verification failed for model_providers.${sponsor.id}`)
-    }
-  }
   if (JSON.stringify(config.model_provider) !== JSON.stringify(activeProvider)) {
     throw new Error('Codex mode installation changed the active model provider')
   }
@@ -193,7 +185,6 @@ function codexInstallMessage(backup: CodexBackup): string {
   return [
     'Codex mode installed:',
     '  ~/.codex/AGENTS.md (CCG block merged)',
-    '  ~/.codex/config.toml (user settings preserved; sponsor providers registered but not activated)',
     '  ~/.codex/hooks.json (CCG Hook merged)',
     '  ~/.codex/hooks/ccg-workflow.py',
     '  ~/.codex/hooks/ccg/task-state.js',
@@ -226,14 +217,10 @@ export async function installCodexMode(): Promise<{ success: boolean; message: s
       await writeCodexFileAtomic(join(codexHome, file.relativePath), file.content, file.mode)
     }
 
-    const sponsorApis = await configureAllSponsorsForCodex()
-    if (sponsorApis.success) {
-      const manifest = await buildCodexModeManifest(plan, backup, sponsorApis.results)
-      await writeCodexFileAtomic(join(codexHome, CODEX_MODE_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, 0o600)
-      await verifyCodexInstall(codexHome, plan, manifest)
-      return { success: true, message: codexInstallMessage(backup) }
-    }
-    failure = new Error(sponsorApis.message)
+    const manifest = await buildCodexModeManifest(plan, backup)
+    await writeCodexFileAtomic(join(codexHome, CODEX_MODE_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, 0o600)
+    await verifyCodexInstall(codexHome, plan, manifest)
+    return { success: true, message: codexInstallMessage(backup) }
   } catch (error) {
     failure = error
   }

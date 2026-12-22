@@ -23,6 +23,7 @@ export {
   getWorkflowConfigs,
   getWorkflowById,
   installWorkflows,
+  installLocalLinks,
   syncRoutingTemplates,
   installAceTool,
   installAceToolRs,

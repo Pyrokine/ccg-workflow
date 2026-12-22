@@ -2,13 +2,7 @@ import ansis from 'ansis'
 import inquirer from 'inquirer'
 import { i18n } from '../i18n'
 import type { ModelType } from '../types'
-import {
-  getAllCommandIds,
-  getCoreCommandIds,
-  getSponsor,
-  promptSponsorInit,
-  sponsorInquirerChoices,
-} from '../utils/installer'
+import { getAllCommandIds, getCoreCommandIds } from '../utils/installer'
 import type { StepReturn } from './init-navigation'
 import { BACK_SENTINEL, CANCEL_SENTINEL, navSentinels } from './init-navigation'
 import type { InitState } from './init-state'
@@ -27,7 +21,6 @@ export async function runApiStep(state: InitState, canGoBack: boolean): Promise<
       choices: [
         { name: `${ansis.green('●')} ${i18n.t('init:api.officialOption')}`, value: 'official' },
         { name: `${ansis.cyan('●')} ${i18n.t('init:api.thirdPartyOption')}`, value: 'thirdparty' },
-        ...sponsorInquirerChoices('init'),
         { name: `${ansis.gray('○')} ${i18n.t('init:api.skipOption')}`, value: 'skip' },
         ...navSentinels(canGoBack),
       ],
@@ -44,9 +37,6 @@ export async function runApiStep(state: InitState, canGoBack: boolean): Promise<
   // Clear stale values before collecting fresh input
   state.apiUrl = ''
   state.apiKey = ''
-  state.sponsorId = ''
-  state.sponsorWireCodex = false
-  state.sponsorActivateCodex = false
 
   await configureApiProvider(state, apiProvider)
   return 'next'
@@ -122,16 +112,7 @@ export async function runPerfStep(state: InitState, canGoBack: boolean): Promise
 }
 
 async function configureApiProvider(state: InitState, apiProvider: string): Promise<void> {
-  const sponsor = getSponsor(apiProvider)
-  if (sponsor) {
-    // Claude Code appends /v1/messages, so ANTHROPIC_BASE_URL must not include /v1.
-    state.apiUrl = sponsor.anthropicBaseUrl
-    state.sponsorId = sponsor.id
-    const picked = await promptSponsorInit(sponsor)
-    state.apiKey = picked.apiKey
-    state.sponsorWireCodex = picked.wireCodex
-    state.sponsorActivateCodex = picked.activateCodex
-  } else if (apiProvider === 'thirdparty') {
+  if (apiProvider === 'thirdparty') {
     const apiAnswers = await inquirer.prompt([
       {
         type: 'input',

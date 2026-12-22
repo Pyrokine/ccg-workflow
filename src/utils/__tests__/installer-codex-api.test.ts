@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'pathe'
 import { parse as parseToml } from 'smol-toml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installCodexMode, uninstallCodexMode } from '../installer-codex'
 import {
   APIMART_CODEX_PROVIDER,
   configureAllSponsorsForCodex,
@@ -72,7 +73,10 @@ describe('sponsor registry', () => {
     expect(new Set(SPONSORS.map((sponsor) => sponsor.id)).size).toBe(SPONSORS.length)
 
     for (const sponsor of SPONSORS) {
-      expect(new URL(sponsor.signupUrl).protocol).toBe('https:')
+      expect(sponsor).not.toHaveProperty('signupUrl')
+      expect(sponsor).not.toHaveProperty('tagline')
+      expect(sponsor).not.toHaveProperty('getKeyNote')
+      expect(new URL(sponsor.codex.base_url).protocol).toBe('https:')
       expect(new URL(sponsor.anthropicBaseUrl).protocol).toBe('https:')
       expect(sponsor.anthropicBaseUrl).not.toMatch(/\/v1\/?$/)
       expect(sponsor.codex.base_url).toMatch(/\/v1$/)
@@ -296,6 +300,55 @@ env_key = "USER_API_KEY"
       expect(item).toMatchObject({ success: false, status: 'failed' })
     }
     expect(await fs.readFile(configPath, 'utf-8')).toBe('[broken')
+  })
+})
+
+describe('legacy Codex mode providers', () => {
+  beforeEach(async () => {
+    expect((await installCodexMode()).success).toBe(true)
+    const path = join(codexHome, '.ccg', 'codex-mode.json')
+    const manifest = await fs.readJson(path)
+    await fs.writeJson(path, { ...manifest, sponsorProviderIds: ['apimart', 'packycode', 'x6ai'] })
+  })
+
+  it('retains ownership only for unchanged entries and never recreates deleted providers', async () => {
+    const manifestPath = join(codexHome, '.ccg', 'codex-mode.json')
+    const legacy = `${EXISTING_CONFIG}
+[model_providers.apimart]
+name = "My provider"
+base_url = "https://custom.example.test/v1"
+
+[model_providers.x6ai]
+name = "x6.ai"
+base_url = "https://api.x6.ai/v1"
+wire_api = "responses"
+env_key = "X6AI_API_KEY"
+`
+    await fs.writeFile(configPath, legacy)
+
+    expect((await installCodexMode()).success).toBe(true)
+    expect(await fs.readFile(configPath, 'utf8')).toBe(legacy)
+    expect((await fs.readJson(manifestPath)).sponsorProviderIds).toEqual(['x6ai'])
+    expect((await uninstallCodexMode()).success).toBe(true)
+    const config = await readConfig()
+    expect(config.model).toBe('gpt-5.6-sol')
+    expect(config.model_providers?.apimart?.name).toBe('My provider')
+    expect(config.model_providers?.x6ai).toBeUndefined()
+    expect(config.model_providers?.packycode).toBeUndefined()
+  })
+
+  it('preserves a provider selected by the user after a legacy install', async () => {
+    const selected = `model_provider = "packycode"
+
+[model_providers.packycode]
+name = "PackyCode"
+base_url = "https://cf.api.fan/v1"
+wire_api = "responses"
+env_key = "PACKYCODE_API_KEY"
+`
+    await fs.writeFile(configPath, selected)
+    expect((await uninstallCodexMode()).success).toBe(true)
+    expect(await fs.readFile(configPath, 'utf8')).toBe(selected)
   })
 })
 

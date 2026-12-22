@@ -43,9 +43,6 @@ export interface InitState {
   grokApiKey: string
   apiUrl: string
   apiKey: string
-  sponsorId: string
-  sponsorWireCodex: boolean
-  sponsorActivateCodex: boolean
 }
 
 export function emptyMcpCredentials() {
@@ -94,9 +91,6 @@ export function createInitState(options: InitOptions, installDir: string, langua
     ...emptyMcpCredentials(),
     apiUrl: '',
     apiKey: '',
-    sponsorId: '',
-    sponsorWireCodex: false,
-    sponsorActivateCodex: false,
   }
 }
 

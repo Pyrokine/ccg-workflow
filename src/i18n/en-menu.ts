@@ -48,8 +48,6 @@ const menu = {
     providerPrompt: 'Select API provider',
     officialOption: 'Anthropic Official (use official account login)',
     thirdPartyOption: 'Third-party API proxy (custom URL + Key)',
-    sponsorOption: '{{name}} (Sponsor · {{tagline}})',
-    sponsorGetKey: 'Sign up and get your API Key{{note}}',
     keyConfigured: 'configured',
     urlPrompt: 'API URL',
     urlRequired: 'Required',

@@ -167,8 +167,8 @@ describe('Codex mode installation', () => {
     expect(config.model_provider).toBe('existing')
     expect(config.notify).toEqual(['/home/user/notify-report.sh'])
     expect(config.model_providers?.existing?.base_url).toBe('https://example.test/v1')
-    expect(config.model_providers?.apimart).toBeDefined()
-    expect(config.model_providers?.packycode).toBeDefined()
+    expect(await fs.readFile(configPath, 'utf8')).toBe(userConfig)
+    expect(result.message).not.toMatch(/sponsor|registered provider/i)
     expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600)
     expect((await fs.stat(hooksPath)).mode & 0o777).toBe(0o640)
     expect(await fs.readFile(authPath, 'utf-8')).toBe(userAuth)
@@ -383,8 +383,10 @@ describe('Codex mode installation', () => {
     expect(await fs.pathExists(agentsPath)).toBe(false)
   })
 
-  it('rolls back every target when a later config write fails', async () => {
+  it('rolls back managed files without rewriting user config when the manifest write fails', async () => {
     await writeUserFiles()
+    const manifestPath = join(codexHome, '.ccg', 'codex-mode.json')
+    const configInode = (await fs.stat(configPath)).ino
     const before = {
       agents: await fs.readFile(agentsPath, 'utf-8'),
       config: await fs.readFile(configPath, 'utf-8'),
@@ -393,9 +395,9 @@ describe('Codex mode installation', () => {
     const rename = fs.rename.bind(fs)
     let failed = false
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (!failed && to === configPath && String(from).startsWith(`${configPath}.`)) {
+      if (!failed && to === manifestPath && String(from).startsWith(`${manifestPath}.`)) {
         failed = true
-        throw new Error('simulated config rename failure')
+        throw new Error('simulated manifest rename failure')
       }
       await rename(from, to)
     })
@@ -403,7 +405,9 @@ describe('Codex mode installation', () => {
     const result = await installCodexMode()
 
     expect(result.success).toBe(false)
+    expect(result.message).toContain('simulated manifest rename failure')
     expect(result.message).toContain('Original files restored')
+    expect((await fs.stat(configPath)).ino).toBe(configInode)
     expect(await fs.readFile(agentsPath, 'utf-8')).toBe(before.agents)
     expect(await fs.readFile(configPath, 'utf-8')).toBe(before.config)
     expect(await fs.readFile(hooksPath, 'utf-8')).toBe(before.hooks)
@@ -412,14 +416,18 @@ describe('Codex mode installation', () => {
     expect((await fs.readdir(codexHome)).filter((file) => file.endsWith('.tmp'))).toEqual([])
   })
 
-  it('creates new config and Hook files with restrictive permissions', async () => {
+  it('installs private Hook and manifest files without creating a provider config', async () => {
     const result = await installCodexMode()
+    const manifestPath = join(codexHome, '.ccg', 'codex-mode.json')
 
     expect(result.success).toBe(true)
-    expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600)
+    expect(await fs.pathExists(configPath)).toBe(false)
     expect((await fs.stat(hooksPath)).mode & 0o777).toBe(0o600)
     expect((await fs.stat(agentsPath)).mode & 0o777).toBe(0o644)
-    expect((await fs.stat(join(codexHome, '.ccg', 'codex-mode.json'))).mode & 0o777).toBe(0o600)
+    expect((await fs.stat(manifestPath)).mode & 0o777).toBe(0o600)
+    expect((await fs.readJson(manifestPath)).sponsorProviderIds).toEqual([])
+    expect((await uninstallCodexMode()).success).toBe(true)
+    expect(await fs.pathExists(configPath)).toBe(false)
   })
 
   it('keeps the first pre-install runtime backup across repeated installs', async () => {
@@ -482,7 +490,7 @@ describe('Codex mode uninstall', () => {
     }
   })
 
-  it('preserves a pre-existing sponsor provider that already matches the CCG specification', async () => {
+  it('preserves a pre-existing provider that already matches the CCG specification', async () => {
     await writeUserFiles()
     await fs.appendFile(
       configPath,

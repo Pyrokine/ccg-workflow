@@ -1,501 +1,374 @@
-# CCG - Claude Code + GPT + Grok Collaboration
+# CCG Workflow
 
-<div align="center">
+<img align="right" src="assets/logo/ccg-logo-cropped.png" alt="CCG Workflow" width="120">
 
-<img src="assets/logo/ccg-logo-cropped.png" alt="CCG Workflow" width="400">
+[简体中文](./README.zh-CN.md) · English · [Quick start](#quick-start) · [Skills only](#skills-only) · [Codex and DSH](#codex-and-deepseek-harness) · [Changelog](./CHANGELOG.md)
 
-[![GitHub stars](https://img.shields.io/github/stars/Pyrokine/ccg-workflow?style=social)](https://github.com/Pyrokine/ccg-workflow)
 [![CI](https://github.com/Pyrokine/ccg-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Pyrokine/ccg-workflow/actions/workflows/ci.yml)
-[![GitHub Release](https://img.shields.io/github/v/release/Pyrokine/ccg-workflow?include_prereleases)](https://github.com/Pyrokine/ccg-workflow/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/Pyrokine/ccg-workflow)](https://github.com/Pyrokine/ccg-workflow/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Claude Code](https://img.shields.io/badge/Claude%20Code-Compatible-green.svg)](https://claude.ai/code)
-[![Tests](https://img.shields.io/badge/Tests-340%20passed-brightgreen.svg)](https://github.com/Pyrokine/ccg-workflow/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/Pyrokine/ccg-workflow?style=social)](https://github.com/Pyrokine/ccg-workflow)
 
-[简体中文](./README.zh-CN.md) | English
+CCG saves your goal, progress and check results in your project so you can resume a task in a new
+[Claude Code](https://claude.ai/code) session.
 
-</div>
+Use `/ccg:go` to describe a change and how to verify it. Claude handles routine work in the main session. You can
+split independent work across agents or ask GPT and Grok for separate reviews.
 
-## ♥️ Sponsor
+## Quick start
 
-[![PackyCode](assets/sponsors/packycode.png)](https://www.packyapi.ai/register?aff=m21P)
+### 1. Install the workflow in a terminal
 
-[PackyCode](https://www.packyapi.ai/register?aff=m21P) provides dedicated Claude Code and Codex routes through one
-domain and API key. The installer can configure Claude Code and register its Codex provider without changing the active
-provider.
+You'll need Git, a working Claude Code CLI, Node.js (22.x starting at 22.13.0, or 24.19.0 and later) and
+[pnpm 12.21.0](./package.json).
 
----
-
-[![APIMart](assets/sponsors/apimart.jpg)](https://go.apimart.ai/gh-ccg-workflow)
-
-[APIMart](https://go.apimart.ai/gh-ccg-workflow) sponsors this project and provides image, video, Claude, and GPT APIs.
-The installer can configure its Anthropic-compatible endpoint for Claude Code and register its Codex provider. Codex
-activation remains an explicit choice.
-
----
-
-[![x6.ai](assets/sponsors/x6ai.png)](https://x6.ai)
-
-[x6.ai](https://x6.ai) provides Claude-compatible and Codex Responses endpoints. The installer registers its Codex
-provider without changing the active provider; activation requires an explicit choice.
-
----
-
-[![NotebookLM Remover](assets/sponsors/notebooklm-remover.png)](https://notebooklmremover.org)
-
-[NotebookLM Remover](https://notebooklmremover.org) — Free browser-local AI watermark remover. Remove NotebookLM
-watermarks across video, PDF, PPTX, infographic, podcast, and more. 100% private, works offline.
-
----
-
-## CCG for DeepSeek Harness: `dsh-ccg`
-
-The bundled `dsh-ccg` plugin brings the same role matrix to
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It uses the configured `DSH_HOME`, copies the
-plugin to a durable local path, and updates only the selected profile manifests.
-
-```bash
-node bin/ccg.mjs dsh install                # Install into every discovered profile
-node bin/ccg.mjs dsh install --profile web  # Install into one profile
-node bin/ccg.mjs dsh list
-node bin/ccg.mjs dsh uninstall
-```
-
-See [`dsh-ccg/README.md`](./dsh-ccg/README.md) for its role tools, model panels, and persistent teammates.
-
----
-
-CCG is a workflow engine for Claude Code. Routine work stays in the main session; independent tasks use Claude Code
-Agents when parallel execution helps. Codex, Antigravity, Grok, Kimi Code, OpenCode, and GPT/Grok external review run only
-when explicitly requested.
-
-Gemini CLI is disabled because consumer OAuth requests stopped being processed after 2026-06-18. Legacy Gemini routes
-migrate to Grok; `agy` remains an Antigravity alias.
-
-## What's new in v3.7.4-aug.2
-
-- Keep routine work in the main session, reuse bounded task context, and run quality gates for complete feature stages
-- Preserve explicit Git scopes, partial results, project language-tool configuration, and private Go build caches
-- Retain dynamic SQL findings beside GDB commands and generate documentation for discovered entrypoints
-- Parse folded Skill descriptions through discovery and native installation, while preserving installation recovery
-- Upgrade compatible dependencies and add DeepSeek Harness 0.2.2-rc.3 alongside the existing runtime combinations
-- Ship codeagent-wrapper 5.16.0-aug.2 and dsh-ccg 0.5.2, retaining the supported Node and Go source requirements
-
-## What's new in v3.7.4-aug.1
-
-- Absorb upstream v3.7.4: loopback-only Web UI, Host validation, safe task rendering, Antigravity stream-json sessions
-  and resume, and word-boundary Skill Router matching.
-- Preserve final backend output after process exit, report task-input write failures, and show final Antigravity
-  responses in the Web UI and terminal without duplicate text.
-- Honor README-only and DESIGN-only generation, return file failures in JSON, and repair static-analysis findings while
-  retaining compatibility interfaces and test fixtures.
-- Update compatible dependencies, pnpm 12.16.1, CI Actions, and the Go 1.27.3 build toolchain; retain the Go 1.26.0
-  source requirement.
-- Ship codeagent-wrapper 5.16.0-aug.1 and dsh-ccg 0.5.1, with DeepSeek Harness 0.2.2-rc.1 support alongside the existing
-  prerelease groups.
-
-## What's new in v3.7.3-aug.2
-
-- Go and Rust quality checks use native project tools offline and report files excluded by build conditions. TypeScript
-  7 CLI support and optional Ruff target versions preserve project settings.
-- C/C++ security checks cover credentials, dynamic commands and unbounded input, with comment and string context checks.
-- Document checks recognize related updates outside the selected source paths in working, staged and committed modes.
-- Read-only task queries and help return without waiting for stdin. Runtime updates preserve existing Codex ownership
-  records and user content.
-- CommonJS checks use the Node environment, and repeated tool-availability notices are grouped without hiding incomplete
-  checks. Existing quality limits remain unchanged.
-
-## What's new in v3.7.3-aug.1
-
-- Native Skills support per-host selection, updates, and removal. Empty selections survive reinstallation and routing
-  changes; explicit legacy mode retains the bundled layout.
-- `doctor --json` reports mode, primary CLIs, native Skills, six Hook scripts and five events, Codex runtime
-  completeness, and current-session tasks. Version comparison stays local.
-- OpenCode setup validates `provider/model`. Core install failures stop init with a nonzero status; optional wrapper and
-  command-generation warnings remain non-fatal.
-- x6.ai joins the sponsor registry. `dsh-ccg` 0.5.0 supports DeepSeek Harness
-  `>=0.2.0-rc.2 <0.2.1-0 || >=0.2.1-alpha.2 <0.2.2-0`, with profile settings, activation, persistent subagents, and
-  Windows launcher handling.
-- Quality scanners cover files and directories and report missing or unreadable targets. Hooks handle delayed stdin and
-  treat task documents as references under the current explicit user request.
-
-### Retained fork behavior
-
-- Package tarballs use an explicit skills whitelist and exclude `templates/skills/domains/security/`; the red-team and
-  pentest reference notes remain available in Git and are still omitted from default installation.
-- PackyCode joins APIMart in a shared sponsor registry used by init, the API menu, Codex mode, and uninstall.
-- Codex mode merges one managed block into an existing `~/.codex/AGENTS.md`, preserves user Hooks while registering one
-  `UserPromptSubmit` command, creates a preinstallation backup, and rolls back every target when installation fails. Its
-  ownership manifest restores pre-existing same-name runtime files and leaves later user edits untouched during
-  uninstall.
-- Sponsor Codex providers are additive, never overwrite existing provider tables or authentication, preserve config file
-  permissions, and activate only after an explicit choice. Uninstall removes only provider tables added by that
-  Codex-mode installation. Current stable Codex Hook and multi-agent defaults are retained instead of forcing obsolete
-  `multi_agent_v2` timeout tables.
-- GPT review remains `gpt-5.6-sol / xhigh`; Grok review now defaults to `grok-4.6 / high`, with exact `grok-4.5`
-  defaults migrated during install.
-- Claude Code can install the skills bundle from this repository as a native plugin. The complete multi-model workflow
-  remains available through the installer.
-- `bt-panel`, `seo-page-builder`, and `adsense-site-auditor` add focused web operations workflows.
-- `frontend-design` is the single direct design entry and uses 20 Impeccable playbooks internally.
-- `dsh-ccg` installs the role matrix into DeepSeek Harness profiles and respects `DSH_HOME`.
-- Codex sub-agents skip MCP startup by default. `/ccg:codex-exec` opts in only for retrieval-capable executor calls.
-- The task controller refreshes exact specification authority on every user prompt and after foreground external
-  results.
-
-## What's new in v3.0
-
-v3.0 is a ground-up rewrite. One command replaces 29.
-
-- `/ccg:go` — Describe what you want in plain language. The engine analyzes your intent, picks the right strategy, and
-  executes it.
-- **Hook engine** — User prompts receive a bounded task breadcrumb. Startup, resume, clear, and compact restore the
-  current session's complete task contract, artifacts, and exact linked spec sections; fork starts with a new unbound
-  session identity.
-- **Task persistence** — Each worktree stores shared tasks plus opaque per-session bindings. Durable task status remains
-  `open`, `completed`, or `cancelled`; an open task claimed by the current session is exposed as `in_progress`. State,
-  binding, and task revisions reject stale concurrent writes.
-- **Agent Teams** — Large tasks spawn parallel Builder teammates via TeamCreate. Each Builder gets isolated file
-  ownership.
-- **Quality gates** — `ccg:verify-security`, `ccg:verify-quality`, `ccg:verify-change` run as Skill invocations inside
-  strategy verification phases.
-- **Domain knowledge hooks** — When your message mentions security, caching, RAG, etc., the relevant knowledge file is
-  auto-injected into context.
-- **Model routing** — Frontend and backend default to independent Claude Code Agents. Codex, Antigravity, Grok, Kimi
-  Code, and OpenCode run only when explicitly selected; Grok, Kimi Code, and OpenCode CLI routes can each use an
-  optional model name.
-- **Cross-model review** — Explicit GPT, Grok, dual-model review, and `/ccg:spec-review` use the configured Claude Code
-  provider in separate non-persistent print sessions. `routing.review.profiles` configures their provider-side model and
-  effort independently of the Grok CLI route.
-- **Pure Claude Code mode** — This is the default. Independent Claude Code Agents or Agent Teams handle frontend,
-  backend, and review work without wrapper calls.
-- **Codex-Led Mode** — Use Codex CLI as the lead orchestrator only when explicitly selected. Install via menu option
-  `X`.
-
-## Quick Start
+Install this fork from GitHub. The npm package `ccg-workflow@latest` belongs to the
+[upstream project](https://github.com/fengshao1227/ccg-workflow).
 
 ```bash
 git clone https://github.com/Pyrokine/ccg-workflow.git
 cd ccg-workflow
-corepack enable
 pnpm install --frozen-lockfile
 pnpm build
-node bin/ccg.mjs
+node bin/ccg.mjs init --skip-mcp
 ```
 
-Requires Node.js 22.13+ or 24.19.0+ and Claude Code CLI. Codex CLI, Antigravity CLI, Grok CLI, Kimi Code CLI, and
-OpenCode CLI are optional for frontend and backend routing.
+To keep your current Claude Code login, select **Skip** at the API prompt. Choose Claude for both frontend and
+backend, Lite mode, v3 and **Keep legacy Skills installation**. Review the summary and confirm.
 
-The installer walks through API configuration, model routing, MCP tools, and performance/Skills selection.
+`--skip-mcp` skips MCP setup and synchronization to Codex. You can get started with Claude Code alone.
 
-## How it works
+### 2. Try it in Claude Code
 
-```
-You: /ccg:go add JWT authentication to this API
+Stay in `ccg-workflow` and run `claude` to start a new session. Enter this at the Claude Code prompt:
 
-CCG Engine:
-  1. Reads project context (git status, tech stack, file structure)
-  2. Classifies: feature / L complexity / backend / high risk
-  3. Selects strategy: full-collaborate
-  4. Creates .ccg/state.json + a session binding + .ccg/tasks/add-jwt-auth/
-  5. Writes the complete requirements contract and links exact tracked spec sections
-  6. Launches independent Claude Code analysis Agents when both perspectives apply
-  7. Produces plan → HARD STOP for your approval
-  8. Spawns Agent Teams Builders with task ID, revision, file scope, and authoritative specs
-  9. Runs quality gates + an independent Claude Code review, then records the final checkpoint
-
-External CLI routes and GPT/Grok cross-review run only when explicitly requested.
-
-Every turn, a hook injects:
-  <ccg-state>
-  Task: add-jwt-auth [add-jwt-auth]
-  Status: in_progress
-  Strategy: full-collaborate
-  Phase: 4-implementation
-  Next: Layer 1 Builders executing
-  Revision: state=3, binding=1, task=7
-  </ccg-state>
+```text
+/ccg:go Read the source only. What exit code does doctor --json return
+for warnings alone? Show me where the code makes that decision.
 ```
 
-## Strategies
+Check the answer against [`doctor()`](./src/commands/doctor.ts). It uses `failureCount` to set the exit code: `0`
+for warnings alone, `1` if any check failed.
 
-The engine picks a strategy based on task type and complexity:
+### 3. Make a change in your project
 
-| Strategy          | When                           | External models      | Teams |
-| ----------------- | ------------------------------ | -------------------- | ----- |
-| direct-fix        | Simple bug, single file        | No                   | No    |
-| quick-implement   | Small feature, clear scope     | No                   | No    |
-| guided-develop    | Medium feature, needs planning | Explicit route only  | No    |
-| full-collaborate  | Complex feature, multi-module  | Explicit route only  | Yes   |
-| debug-investigate | Complex bug, unknown cause     | Explicit route only  | No    |
-| refactor-safely   | Code restructuring             | Explicit review only | No    |
-| deep-research     | Technical research, comparison | Explicit route only  | No    |
-| optimize-measure  | Performance optimization       | Optional             | No    |
-| review-audit      | Code review                    | Explicit review only | No    |
-| git-action        | commit, rollback, branches     | No                   | No    |
+Start `claude` in the Git repository you want to change. Here's an example of a bug report with a testable outcome:
 
-Simple tasks run fast with no overhead. Complex tasks get the full engine.
+```text
+/ccg:go Deleting the last item on the final page leaves the list blank.
+Add a failing test. Make the list return to the previous page with the same filters.
+Run the relevant tests. Don't commit.
+```
+
+Check whether the regression test covers the filters as well as the page number.
+
+> **Can't find `/ccg:go`?** Run `node bin/ccg.mjs doctor` in the CCG checkout to check commands and hooks,
+> then open a fresh Claude Code session. If you installed only the skills plugin, follow step 1 for the workflow commands.
+
+## Resume a task
+
+Quick questions and small fixes can finish in the main session without creating a task record. For work that spans
+multiple stages, CCG saves progress under `.ccg/` in the current Git worktree.
+
+If the pagination fix has a task record, return to the same worktree and ask Claude Code to continue:
+
+```text
+/ccg:go Resume the pagination fix. Tell me which tests passed and finish the remaining checks.
+```
+
+Resuming a session restores its active task. If a new session lists open tasks, choose one by name or ID. Each
+session has its own selection. Background results go back to the task that started the work.
+
+<details>
+<summary>Project rules, task records and acceptance criteria</summary>
+
+Inside `.ccg/tasks/<id>/`, `requirements.md` holds the goal and constraints. `progress.md` records completed work
+and the next step. A task can refer to exact sections of project docs or an OpenSpec proposal. Plans, old decisions
+and model suggestions are reference material. Your current authorization determines what can run.
+
+Keep `.ccg/` and `.context/current/` local. Share conventions in `.context/prefs/` and sanitized decisions in
+`.context/history/` through Git. Use `/ccg:context show` to view local notes for the current branch.
+You can also [register additional project sources](templates/commands/context.md#项目来源登记).
+
+A [task contract](templates/engine/phase-guide.md#版本化任务合同) ties each acceptance criterion to a result. When an input
+changes, CCG rechecks the affected items. Required items that still lack verification keep the task open. See
+[completion rules](templates/engine/phase-guide.md#10-完成与取消) and [design decisions](DESIGN.md).
+
+</details>
+
+<details>
+<summary>Run unattended</summary>
+
+Set the default under `[general]` in `~/.claude/.ccg/config.toml`:
+
+```toml
+[general]
+interactionMode = "unattended"
+```
+
+Tasks inherit this setting unless you select `interactive` or `unattended` for an individual task.
+
+Claude makes technical decisions within the scope you've authorized. If a step needs your input or new permission,
+Claude explains what's missing and continues independent work. Your limits, stop requests and withdrawals still
+apply.
+
+The Claude Code `Stop` hook can prompt the main session to continue while there's work ready to do. Codex shares
+task records. Automatic continuation is specific to Claude Code. The host handles restarts and scheduling.
+
+</details>
+
+## Check your changes
+
+CCG runs applicable checks together when a feature is ready. After a fix, it reruns only the checks affected by that
+fix. You can also call individual skills in Claude Code:
+
+| Goal                      | Example                            | Result                                             |
+| ------------------------- | ---------------------------------- | -------------------------------------------------- |
+| Inspect a pending commit  | `/ccg:verify-change --mode staged` | Staged changes and related documentation reminders |
+| Check code quality        | `/ccg:verify-quality src`          | Language diagnostics, complexity and coverage      |
+| Check for security issues | `/ccg:verify-security src`         | Locations to review, grouped by severity           |
+| Check module docs         | `/ccg:verify-module .`             | Module structure and missing documentation         |
+| Draft module docs         | `/ccg:gen-docs .`                  | Outlines for missing README and DESIGN files       |
+
+These names work with the legacy Skills installation and the Claude Code plugin. [Individually selected native skills](#select-individual-skills) use names like `/ccg-verify-quality`.
+
+<details>
+<summary>Compare commits or reuse language check results</summary>
+
+```text
+/ccg:verify-change src --mode committed --base HEAD~1 --target-ref HEAD
+```
+
+[Change analysis](templates/skills/tools/verify-change/SKILL.md) reads code and related docs from the selected commits.
+Quality and security checks compare findings with `HEAD` by default. Use `--base` to choose another baseline.
+
+```text
+/ccg:verify-quality src --evidence .ccg/quality-evidence.json
+```
+
+The generated command enables `--language-checks` by default. Pass that flag explicitly when running the script
+directly. Keep the same evidence file on rechecks. CCG reuses passing and failing results only while inputs, tools,
+configuration, arguments and coverage still match.
+
+Missing tools, timeouts and uncovered files leave a check incomplete. Declare external inputs with
+`--evidence-input` and relevant environment variable names with `--evidence-env`. See [supported languages and requirements](templates/skills/tools/verify-quality/SKILL.md).
+
+</details>
+
+## Work with other agents and models
+
+For the pagination bug, you can ask two agents to investigate in parallel:
+
+```text
+/ccg:go Ask two agents to investigate without editing files.
+Have one trace the page number after deletion and the other look for missing test cases.
+```
+
+Claude Code Agents or Agent Teams take independent assignments, with one writer per shared file. The main session
+integrates and verifies the results. See [team dispatch](templates/engine/phase-guide.md#6-team-dispatch).
+
+**Choose another model.** Run `node bin/ccg.mjs menu` in the CCG checkout, choose Codex, Antigravity, Grok,
+Kimi Code or OpenCode and install the corresponding CLI. Frontend and backend routes express preferences. Codex and
+Antigravity can each handle an entire assignment.
+
+**Get a second review.** Ask for GPT or Grok by name in `/ccg:go`, or use `/ccg:spec-review` to have both review a
+specific OpenSpec proposal. External reviews require `codeagent-wrapper` and a Claude Code provider that supports
+the selected models. Each review runs in a separate temporary session.
+
+<details>
+<summary>Model profiles, parallel work and wrapper settings</summary>
+
+In `~/.claude/.ccg/config.toml`, `routing.review.profiles` controls review models and effort. A fresh installation
+writes `gpt-5.6-sol` (`xhigh`) and `grok-4.6` (`high`). Updates reuse saved profiles.
+
+The Grok CLI uses a separate model setting. `agy` is an alias for Antigravity. Old `gemini` routes migrate to
+`grok`; the Gemini CLI is disabled.
+
+CCG adds no default caps on agent count, tokens, duration or depth. Host and user limits apply. The wrapper starts a
+job as soon as its declared dependencies succeed, without waiting for unrelated jobs. Configured concurrency limits
+still apply.
+
+| Environment variable                   | Default | Purpose                                                                                         |
+| -------------------------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` | Unset   | Set to `1` to enable Claude Code Agent Teams                                                    |
+| `CODEX_TIMEOUT`                        | 7200 s  | Values from 1 to 10000 are seconds. Larger values are milliseconds, truncated to whole seconds. |
+| `CODEAGENT_POST_MESSAGE_DELAY`         | 5 s     | Wait after completion, from 0 to 60 seconds. Lite mode always waits 1 second.                   |
+
+The installer reuses a matching `codeagent-wrapper`. For downloads, it checks `SHA256SUMS` from the `preset` release
+before running the version check. For older releases without a manifest, it uses the GitHub asset's SHA-256 digest.
+A missing or mismatched digest stops the wrapper installation and leaves the old file in place.
+
+See [model routing](templates/engine/model-router.md) and the [phase guide](templates/engine/phase-guide.md).
+
+</details>
 
 ## Commands
 
-v3.0 installs 12 core commands by default. Legacy mode adds 18 more.
+The v3 installer adds 12 workflow commands to Claude Code. Legacy mode adds [18 more](templates/commands-legacy/).
 
-### Core
+| Task              | Commands                                                 | When to use them                                      |
+| ----------------- | -------------------------------------------------------- | ----------------------------------------------------- |
+| Development       | `/ccg:go`                                                | Describe a change, debug a problem or resume work     |
+| Project context   | `/ccg:init`, `/ccg:context`                              | Generate `CLAUDE.md` or manage project context        |
+| Git history       | `/ccg:commit`, `/ccg:rollback`                           | Prepare a commit or roll back interactively           |
+| Branches          | `/ccg:worktree`, `/ccg:clean-branches`                   | Manage worktrees or preview branch cleanup            |
+| OpenSpec planning | `/ccg:spec-init`, `/ccg:spec-research`, `/ccg:spec-plan` | Set up OpenSpec, identify constraints and make a plan |
+| OpenSpec delivery | `/ccg:spec-impl`, `/ccg:spec-review`                     | Implement a proposal or request a cross-review        |
 
-| Command   | Description                                                   |
-| --------- | ------------------------------------------------------------- |
-| `/ccg:go` | Smart entry — describe what you want, engine handles the rest |
+Run `node bin/ccg.mjs init` in a terminal to install CCG. Use `/ccg:init` in a project to generate project
+instructions. See [command definitions](templates/commands/) and [workflow strategies](templates/engine/strategies/).
 
-### Git
+## Skills only
 
-| Command               | Description               |
-| --------------------- | ------------------------- |
-| `/ccg:commit`         | Smart conventional commit |
-| `/ccg:rollback`       | Interactive rollback      |
-| `/ccg:clean-branches` | Clean merged branches     |
-| `/ccg:worktree`       | Worktree management       |
-
-### Project
-
-| Command        | Description                  |
-| -------------- | ---------------------------- |
-| `/ccg:init`    | Initialize project CLAUDE.md |
-| `/ccg:context` | Project context management   |
-
-### OpenSpec
-
-| Command              | Description                      |
-| -------------------- | -------------------------------- |
-| `/ccg:spec-init`     | Initialize OPSX environment      |
-| `/ccg:spec-research` | Requirements → constraints       |
-| `/ccg:spec-plan`     | Constraints → zero-decision plan |
-| `/ccg:spec-impl`     | Execute plan + archive           |
-| `/ccg:spec-review`   | GPT/Grok cross-review            |
-
-## Hook Engine
-
-CCG installs a CommonJS Hook runtime and registers four handler scripts across five Hook event types in
-`~/.claude/settings.json`:
-
-| Hook                  | Event                                                   | Purpose                                                                                               |
-| --------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `workflow-state.js`   | `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | Refresh exact authority on every prompt and after foreground external results                         |
-| `session-start.js`    | `SessionStart`                                          | Restore the full task snapshot on startup, resume, clear, compact, and fork                           |
-| `subagent-context.js` | `PreToolUse` for Bash/Agent/Edit/Write                  | Refresh ordinary-tool authority; inject task and spec context into Agent prompts and wrapper heredocs |
-| `skill-router.js`     | `UserPromptSubmit`                                      | Inject matching domain knowledge                                                                      |
-
-`SessionStart` derives an opaque key from the Claude Code `session_id` and exports it through `CLAUDE_ENV_FILE`.
-Repeated exports of the current key are skipped under a short CCG-only lock; other Hook content is preserved. Lock
-contention returns `CLAUDE_ENV_FILE_BUSY`. Recovery guidance is in `templates/engine/phase-guide.md`. Every controller
-call and authority refresh uses that key. Agent prompts and wrapper heredocs inherit the parent Claude session binding;
-raw session IDs are not written to state, binding, or turn files.
-
-Ordinary Bash, Edit and Write calls receive the latest active-task requirements before execution. The Hook preserves
-their original inputs and reports state errors as diagnostics; it does not reject ordinary tools or require an active
-task.
-
-`task-state.js` is the only task lifecycle writer. Hook input, task files, and spec sections are size-bounded. Invalid
-task state, missing or oversized authoritative context, and quoted heredocs that cannot be bound to the wrapper command
-make the `PreToolUse` Hook return `permissionDecision: "deny"`, so the Agent or wrapper does not start without its task
-contract.
-
-The controller delegates transaction storage, task lifecycle, migration, recovery, and orphan management to internal
-`task-state-*.js` modules. Claude and Codex install the complete runtime from one shared file list, and doctor checks
-each required module. These modules load through the existing controller entry point and add no Hook registrations.
-
-## Task System
-
-Persistent strategies use shared worktree tasks and session-scoped active bindings:
-
-```text
-.ccg/
-├── state.json                    # stateId and shared structure revision; no active pointer
-├── sessions/
-│   └── claude-<sha256>.json      # this session's activeTaskId and binding revision
-├── state.lock                    # short-lived mutation lock
-├── transaction.json             # present only while a multi-file mutation needs recovery
-├── tasks/
-│   └── add-jwt-auth/
-│       ├── task.json             # open/completed/cancelled, task revision, phase, gate, specRefs
-│       ├── requirements.md       # required task contract
-│       ├── progress.md           # latest successful checkpoint and next action
-│       ├── analysis.md           # optional analysis
-│       ├── plan.md               # optional approved plan
-│       ├── review.md             # optional review result
-│       └── research/             # optional research artifacts
-├── migrations/                   # byte-preserving state and legacy-task backups
-└── historical-artifacts/orphans/ # reversible quarantine for directories without task.json
-```
-
-Task files persist only `open`, `completed`, or `cancelled`. When the current session binding points to an open task,
-the resolver reports effective `in_progress`; other open tasks are `suspended`. One open task is claimed by one session
-by default, including its open `returnToTaskId` chain. Selecting a claimed task returns `TASK_CLAIMED`; only an explicit
-takeover transfers the binding. Finishing or recovering a task updates only the calling session's binding. State,
-binding, and task compare-and-swap revisions reject stale writes, and multi-file updates keep a replayable transaction
-marker until every atomic replacement succeeds.
-
-When a session has no binding but open tasks remain, the controller returns candidate metadata and requires explicit
-selection. It does not expose another session key or inject another task's requirements, specifications, or artifacts.
-This is task-routing isolation, not a filesystem secrecy boundary for processes running as the same operating-system
-user.
-
-Schema v1 state, legacy tasks, evidenced invalid statuses, and orphan directories use separate explicit migration,
-repair, and quarantine operations. A former global pointer is retained only as a selection hint and is never assigned
-automatically. Unfinished legacy tasks remain open, while orphan directories are renamed without reading or classifying
-their contents. Runtime parent paths must remain ordinary directories inside the worktree; symbolic links are rejected.
-Branch names and directory timestamps are diagnostic data, never task selectors.
-
-## Specification authority
-
-A task links tracked or staged Markdown sections through structured `specRefs`:
-
-```json
-{
-  "path": "docs/integration-version-map.md",
-  "section": "Merge and dependency rules",
-  "purpose": "Defines which repositories merge and which are referenced",
-  "roles": ["research", "implement", "review", "debug"]
-}
-```
-
-The Hook validates the project-relative path, regular-file status, literal Git tracking, unique exact heading outside
-fenced code blocks, complete bounded section, aggregate context budget, role, and project-root containment. Exact spec
-sections and `requirements.md` are rendered before optional task artifacts, so the final 32 KiB bound cannot discard the
-authoritative sources. Broad directory scans and implicit `.ccg/spec/` templates are not used.
-
-The current explicit user request determines execution scope. Linked spec sections and `requirements.md` preserve the
-task constraints; plans, progress notes, compact summaries, and external-model output are references. When a new request
-conflicts with those records, update the task scope before continuing. After compact/resume and external-model returns,
-the lead re-resolves state and checks entities, versions, dependency direction, exclusions, and acceptance criteria.
-
-## Local and shared context
-
-| Location                                  | Scope                                                   |
-| ----------------------------------------- | ------------------------------------------------------- |
-| `.ccg/`                                   | Local runtime for this worktree; ignored by Git         |
-| `.context/current/`                       | Local session notes; ignored by Git                     |
-| `.context/prefs/` and `.context/history/` | Tracked team conventions and sanitized decision history |
-| Project docs and OpenSpec                 | Tracked shared specifications linked by exact section   |
-
-## Skills bundle
-
-Select native entries independently for Claude Code and Codex after building this checkout:
-
-```bash
-node bin/ccg.mjs skills catalog --json
-node bin/ccg.mjs skills install verify-quality verify-change
-node bin/ccg.mjs skills install verify-quality --target codex
-node bin/ccg.mjs skills list --installed --json
-node bin/ccg.mjs skills update
-node bin/ccg.mjs skills remove verify-quality
-node bin/ccg.mjs init --skills none --skip-prompt --skip-mcp
-node bin/ccg.mjs doctor --json
-```
-
-Menu `S` offers host selection and checkboxes. Claude entries live in `~/.claude/skills/ccg-*`; Codex entries live in
-`~/.agents/skills/ccg-*`. Each host owns a manifest and versioned resource snapshots outside discovery directories.
-Updates replace managed links; removals retain snapshots and unrelated user skills. Modified links or snapshots produce
-an error instead of being overwritten.
-
-Native mode loads selected `/ccg-<name>` skills on demand and disables legacy keyword knowledge injection.
-`--skills none` selects none, `--skills all` selects the catalog, and a comma-separated list selects named entries. With
-no native selection configured, init keeps the legacy bundle; explicit legacy mode takes precedence over an old native
-manifest. The repository plugin keeps its `/ccg:<name>` namespace and bundled catalog.
-
-### Quality checks
-
-`verify-quality` entries request `--language-checks`: project-local ESLint and TypeScript, installed Ruff, or clang-tidy
-with an existing compilation database. Reports list the tools and files actually checked; missing tools, excluded
-inputs, configuration failures and timeouts remain incomplete. Direct script calls without that flag retain text-only
-checks.
-
-Go vet and Cargo/Clippy run offline with private build output and share a 120 s budget per tool/project/configuration
-group; other native checks retain 30 s. Phase timings identify where the budget was spent. Reports declare their
-supported file types; TOML permissions, SSH configuration and systemd unit semantics remain outside the scanners'
-coverage.
-
-Function limits are 10 for complexity, 50 code lines and 5 parameters. Python signatures support nested defaults,
-annotations, strings and multiline parameters; receiver names and bare `/` or `*` separators are excluded from the
-count. Vitest `describe` and `suite` containers are recognized through their imported bindings and scope; individual
-tests, production functions and shadowed calls keep the same limits.
-
-Quality and security reports compare built-in findings with Git `HEAD`, or an explicit `--base` revision. They separate
-new and existing findings, leave external diagnostics unclassified when no matching baseline was measured, and keep
-existing blocking issues in the result. Change analysis uses the nearest module's existing documentation and excludes
-test-only changes from implementation-document reminders. To compare two commits, use
-`verify-change <paths...> --mode committed --base <A> --target-ref <B>`. Changes, module boundaries, linked documents
-and Rust inline tests use those commits, including historical paths absent from the current checkout.
-
-The legacy installer and Claude Code plugin provide these direct entries:
-
-| Skill                       | Purpose                                                              |
-| --------------------------- | -------------------------------------------------------------------- |
-| `/ccg:frontend-design`      | Frontend design entry with 20 internal Impeccable playbooks          |
-| `/ccg:bt-panel`             | Deploy and manage sites through the BaoTa/aaPanel HTTP API           |
-| `/ccg:seo-page-builder`     | Create and audit SEO tool pages with a runnable on-page audit script |
-| `/ccg:adsense-site-auditor` | Check AdSense application readiness and policy requirements          |
-
-Install only the skills bundle from this repository:
+For quality checks, documentation or frontend design in Claude Code, install the skills plugin directly:
 
 ```bash
 claude plugin marketplace add Pyrokine/ccg-workflow
 claude plugin install ccg@ccg
 ```
 
-The native plugin does not install wrapper binaries or placeholder-based workflow commands.
+You can also load the same skills from the repository root with `claude --plugin-dir .`. The plugin provides
+`/ccg:verify-quality`, `/ccg:gen-docs` and other skills. Use the [full installation](#quick-start) for `/ccg:go`,
+task hooks and the wrapper.
 
-## CLI commands
+The [skills directory](templates/skills/) also includes `/ccg:frontend-design`, `/ccg:bt-panel`,
+`/ccg:seo-page-builder` and `/ccg:adsense-site-auditor`.
+
+### Select individual skills
+
+Follow the [quick start](#quick-start) through `pnpm build`. To select skills interactively,
+run `node bin/ccg.mjs menu` and choose `S`.
+
+To install specific skills for Claude Code from the checkout:
 
 ```bash
-node bin/ccg.mjs doctor                   # Environment health check
-node bin/ccg.mjs status                   # Installation and active-task overview
-node bin/ccg.mjs codex-mode install       # Install Codex-led mode
-node bin/ccg.mjs codex-mode uninstall     # Remove Codex-led mode
-node bin/ccg.mjs dsh install              # Install dsh-ccg
-node bin/ccg.mjs dsh list                 # List DSH profile status
-node bin/ccg.mjs dsh uninstall            # Remove dsh-ccg
-node bin/ccg.mjs uninstall                # Uninstall CCG
+node bin/ccg.mjs skills catalog --json
+node bin/ccg.mjs skills install verify-quality verify-change
+node bin/ccg.mjs skills list --installed --json
 ```
 
-## Configuration
+Claude Code loads entries such as `/ccg-verify-quality` from `~/.claude/skills/ccg-*`. To install into
+`~/.agents/skills/ccg-*` for Codex, specify the target:
 
-```
-~/.claude/
-├── commands/ccg/          # Slash commands
-├── hooks/ccg/             # Task controller, shared utilities, 4 handlers, 5 event types
-├── .ccg/
-│   ├── config.toml        # Model routing, MCP, performance
-│   ├── engine/            # Strategy files + model router
-│   └── prompts/           # Expert prompts (codex/antigravity/claude)
-├── skills/ccg/            # Quality gates + domain knowledge
-└── bin/codeagent-wrapper  # Multi-model execution bridge
+```bash
+node bin/ccg.mjs skills install verify-quality --target codex
 ```
 
-### Environment Variables
+<details>
+<summary>Update, remove or select no skills</summary>
 
-Set in `~/.claude/settings.json` under `"env"`:
+Run `node bin/ccg.mjs skills update` to refresh your selection or `node bin/ccg.mjs skills remove verify-quality` to
+remove one entry. Append `--target codex` for Codex.
 
-| Variable                               | Default  | Description                                                |
-| -------------------------------------- | -------- | ---------------------------------------------------------- |
-| `CODEX_TIMEOUT`                        | `7200`   | Wrapper timeout (seconds)                                  |
-| `CODEAGENT_POST_MESSAGE_DELAY`         | `5`      | Post-completion delay (seconds)                            |
-| `APIMART_API_KEY`                      | unset    | API key used when the APIMart Codex provider is selected   |
-| `PACKYCODE_API_KEY`                    | unset    | API key used when the PackyCode Codex provider is selected |
-| `X6AI_API_KEY`                         | unset    | API key used when the x6.ai Codex provider is selected     |
-| `DSH_HOME`                             | `~/.dsh` | DeepSeek Harness home used by `dsh-ccg`                    |
-| `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` | unset    | Set to `1` to enable Agent Teams parallel execution        |
+Each host keeps its own selection and resource snapshots. Updates replace managed links only. Removing an entry
+keeps snapshots and unrelated skills. If a link or snapshot has changed, CCG reports the conflict and preserves the
+files.
 
-## Update / Uninstall
+With `node bin/ccg.mjs init`, `--skills none` selects no native skills, `--skills all` selects the full catalog, and
+a comma-separated list selects specific names. Installing native skills for Claude Code also puts an existing workflow into
+native mode. Claude loads selected skills on demand and disables keyword injection. Choosing legacy skills during
+installation takes precedence over an old native manifest.
+
+</details>
+
+## Codex and DeepSeek Harness
+
+Run these commands from a built CCG checkout. Each host can run independently of the Claude Code workflow.
+
+**Codex CLI.** The Codex hook requires `python3`. Run `node bin/ccg.mjs codex-mode install` to put Codex in charge
+of the task. See the [Codex workflow](templates/codex/AGENTS.md).
+
+The installer backs up the files it changes, merges CCG instructions into `~/.codex/AGENTS.md` and keeps existing
+hooks. It leaves your model providers unchanged. If installation fails, it attempts to restore the backup.
+
+**DeepSeek Harness.** Check existing profiles with `node bin/ccg.mjs dsh list`. This example targets `web` only.
+Omitting `--profile web` installs the plugin into every discovered profile:
+
+```bash
+node bin/ccg.mjs dsh install --profile web
+```
+
+Restart [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and select models in the plugin
+settings. `DSH_HOME` defaults to `~/.dsh`. See the [dsh-ccg guide](./dsh-ccg/README.md) for roles, model panels and
+persistent teammates.
+
+## Check your installation
+
+Run `node bin/ccg.mjs doctor` in the CCG checkout to check the installed version, commands, skills, hook
+registration and CLIs for your selected models. For scripts, use `node bin/ccg.mjs doctor --json`.
+
+With the quick start settings, `doctor` warns about legacy skills. If you have no MCP servers configured,
+it also reports that the server count is zero. Neither warning blocks `/ccg:go`.
+
+`node bin/ccg.mjs status` shows an installation overview. Its `Task state` line reads `.ccg/` in the current directory.
+An ordinary terminal shows a summary. With `CCG_SESSION_KEY` and the installed controller, it can show the active task ID for that session.
+
+<details>
+<summary>Where the workflow is installed</summary>
+
+Under `~/.claude/`, you'll find workflow commands in `commands/ccg/`, legacy skills in `skills/ccg/` and routing and
+execution settings in `.ccg/config.toml`.
+
+The installer registers handlers from `hooks/ccg/` for eight events in `settings.json` and adds permission to run
+`bin/codeagent-wrapper`. An interactive installation also tries to add the wrapper directory to `PATH` when the
+binary is available.
+
+Use `node bin/ccg.mjs menu` to configure API access, model routing and MCP tools. For a third-party API, enter
+its base URL and API key.
+
+</details>
+
+## Update the workflow
+
+In your existing CCG checkout, pull and build the latest source, then confirm the installation refresh:
 
 ```bash
 git pull --ff-only
 pnpm install --frozen-lockfile
 pnpm build
-node bin/ccg.mjs init --force --skip-prompt --skip-mcp
-node bin/ccg.mjs uninstall  # Remove this fork's installed workflows when needed
+node bin/ccg.mjs update
 ```
 
-Menu Update refreshes workflows from the current build. Use this checkout to update the fork; the npm
-`ccg-workflow@latest` package is the upstream distribution.
+`update` requires an interactive terminal. For automation, replace the last line with
+`node bin/ccg.mjs init --force --skip-prompt --skip-mcp`. It reuses saved routes and installation preferences and
+leaves MCP settings in place.
+
+<details>
+<summary>Develop against a local checkout</summary>
+
+Use local links with an existing Claude Code workflow, legacy skills and no selected Claude native skills. From the
+repository, run:
+
+```bash
+pnpm build
+node bin/link-local.mjs
+```
+
+Hooks and legacy skills link directly to the source. CCG renders Markdown that depends on paths or model settings in
+a private directory. Script edits take effect on the next call. Session startup and new messages trigger template
+checks. After editing the TypeScript CLI, run `pnpm build` to rebuild it and refresh links to this checkout. Reload
+instructions already in the session to pick up changes.
+
+`~/.claude/.ccg/local-source.json` records the source location. Replaced files go to `~/.claude/.ccg/backup/`.
+Existing routes, third-party hooks and task records stay in place. See the
+[contributing guide](./CONTRIBUTING.md#formatting) for formatting and checks.
+
+</details>
+
+## Uninstall the workflow
+
+**Uninstall runs without confirmation.** It removes CCG commands, managed skill entries, hooks, the wrapper and the
+entire `~/.claude/.ccg/` directory. Copy any configuration and backups you want to keep outside that directory
+first. Each project's `.ccg/` task records stay in place.
+
+```bash
+node bin/ccg.mjs uninstall
+```
+
+The wrapper permission in `settings.json` and any `PATH` entries remain in place.
+
+For separate host installations, use `node bin/ccg.mjs codex-mode uninstall` for Codex-led mode
+or `node bin/ccg.mjs dsh uninstall` for the DSH plugin.
 
 ## Credits
 
@@ -572,19 +445,16 @@ Menu Update refreshes workflows from the current build. Use this checkout to upd
 </table>
 <!-- readme: contributors -end -->
 
-## Project links
-
-- [Issues](https://github.com/Pyrokine/ccg-workflow/issues)
-- [Releases](https://github.com/Pyrokine/ccg-workflow/releases)
-- [Upstream](https://github.com/fengshao1227/ccg-workflow)
-
-## Star History
+<details>
+<summary>Star history</summary>
 
 [![Star History Chart](https://api.star-history.com/svg?repos=Pyrokine/ccg-workflow&type=timeline&legend=top-left)](https://www.star-history.com/#Pyrokine/ccg-workflow&type=timeline&legend=top-left)
 
+</details>
+
 ## License
 
-MIT
+[MIT](./LICENSE)
 
 ---
 

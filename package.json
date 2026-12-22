@@ -33,7 +33,7 @@
   "types": "dist/index.d.mts",
   "files": [
     "bin/ccg.mjs",
-    "assets/sponsors/",
+    "bin/link-local.mjs",
     "dist",
     "dsh-ccg/src/",
     "dsh-ccg/skills/",
@@ -77,7 +77,7 @@
   ],
   "scripts": {
     "dev": "tsx src/cli.ts",
-    "build": "unbuild",
+    "build": "unbuild && node bin/link-local.mjs --refresh-if-linked",
     "start": "node bin/ccg.mjs",
     "typecheck": "tsc --noEmit",
     "typecheck:dsh": "tsc --project dsh-ccg/tsconfig.json",

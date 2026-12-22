@@ -48,8 +48,6 @@ const menu = {
     providerPrompt: '选择 API 提供方',
     officialOption: 'Anthropic 官方（使用官方账号登录）',
     thirdPartyOption: '第三方 API 代理（自定义 URL + Key）',
-    sponsorOption: '{{name}}（赞助商 · {{tagline}}）',
-    sponsorGetKey: '注册并获取 API Key{{note}}',
     keyConfigured: '已配置',
     urlPrompt: 'API URL',
     urlRequired: '必填',

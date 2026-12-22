@@ -11,7 +11,7 @@ import {
   type CodexModeManifest,
   type CodexOriginalFile,
 } from './installer-codex-files'
-import { SPONSORS } from './sponsors'
+import { getSponsor } from './sponsors'
 
 const LEGACY_MANAGED_FILES = new Set([
   'agents/ccg-implement.toml',
@@ -47,7 +47,7 @@ function hasCompleteFileSet(seen: Set<string>, expected: Set<string>): boolean {
 }
 
 export function isCodexSponsorProvider(value: unknown, sponsorId: string): boolean {
-  const sponsor = SPONSORS.find(({ id }) => id === sponsorId)
+  const sponsor = getSponsor(sponsorId)
   const provider = asRecord(value)
   return Boolean(
     sponsor &&
@@ -105,17 +105,14 @@ function parseManagedFile(value: unknown, expected: Set<string>, seen: Set<strin
 }
 
 function parseSponsorIds(values: unknown[]): string[] {
-  const knownSponsors = new Set(SPONSORS.map(({ id }) => id))
-  const sponsorProviderIds: string[] = []
-  const seenSponsors = new Set<string>()
+  const ids = new Set<string>()
   for (const value of values) {
-    if (typeof value !== 'string' || !knownSponsors.has(value) || seenSponsors.has(value)) {
-      throw new Error('Codex mode ownership manifest contains an invalid sponsor provider')
+    if (typeof value !== 'string' || !getSponsor(value) || ids.has(value)) {
+      throw new Error('Codex mode ownership manifest contains an invalid legacy provider')
     }
-    seenSponsors.add(value)
-    sponsorProviderIds.push(value)
+    ids.add(value)
   }
-  return sponsorProviderIds
+  return [...ids]
 }
 
 export function parseCodexModeManifest(content: string): CodexModeManifest {
@@ -143,11 +140,7 @@ async function originalFileFromBackup(backup: CodexBackup, entry: CodexBackupEnt
   return { backupName: basename(backup.path), mode: entry.mode, sha256: codexFileSha256(content) }
 }
 
-export async function buildCodexModeManifest(
-  plan: CodexInstallPlan,
-  backup: CodexBackup,
-  sponsorResults: Array<{ id: string; status: string }>
-): Promise<CodexModeManifest> {
+export async function buildCodexModeManifest(plan: CodexInstallPlan, backup: CodexBackup): Promise<CodexModeManifest> {
   const previousFiles = new Map(plan.previousManifest?.files.map((file) => [file.relativePath, file]) || [])
   const backupEntries = new Map(backup.entries.map((entry) => [entry.relativePath, entry]))
   const plannedFiles = new Map(plan.files.map((file) => [file.relativePath, file]))
@@ -162,11 +155,5 @@ export async function buildCodexModeManifest(
     const original = previous ? previous.original : await originalFileFromBackup(backup, backupEntry)
     files.push({ relativePath, installedSha256: codexFileSha256(planned.content), original })
   }
-  const sponsorProviderIds = new Set(plan.retainedSponsorProviderIds)
-  for (const result of sponsorResults) {
-    if (result.status === 'added') {
-      sponsorProviderIds.add(result.id)
-    }
-  }
-  return { schemaVersion: 1, files, sponsorProviderIds: [...sponsorProviderIds] }
+  return { schemaVersion: 1, files, sponsorProviderIds: plan.retainedSponsorProviderIds }
 }

@@ -3,6 +3,7 @@ import { join } from 'pathe'
 import type { InstallResult } from '../types'
 import { readCcgConfig } from './config'
 import { installBinaryFile } from './installer-binary'
+import { lstatOptional } from './installer-codex-files'
 import {
   createInstallContext,
   type InstallConfig,
@@ -12,9 +13,11 @@ import {
 } from './installer-context'
 import { installAgentFiles, installCommandFiles, installEngineFiles, installPromptFiles } from './installer-files'
 import { installHookScripts, readHookSettings, registerHooksInSettings } from './installer-hooks'
+import { installLocalLinks } from './installer-local'
 import { installRuleFiles, installSkillFiles, installSkillGeneratedCommands } from './installer-skills'
 import { PACKAGE_ROOT } from './installer-template'
 
+export { installLocalLinks }
 export { verifyBinary, verifyBinaryVersion, showBinaryDownloadWarning } from './installer-binary'
 export { installCodexMode, uninstallCodexMode } from './installer-codex'
 export { uninstallWorkflows, type UninstallResult } from './installer-uninstall'
@@ -59,14 +62,7 @@ export type {
   CodexSponsorsResult,
 } from './installer-codex-api'
 
-export {
-  SPONSORS,
-  getSponsor,
-  promptSponsorInit,
-  promptSponsorMenuKey,
-  sponsorCopy,
-  sponsorInquirerChoices,
-} from './sponsors'
+export { SPONSORS, getSponsor } from './sponsors'
 export type { CodexProviderSpec, SponsorGateway } from './sponsors'
 
 export {
@@ -94,6 +90,9 @@ export async function installWorkflows(
   force = false,
   config?: InstallOptions
 ): Promise<InstallResult> {
+  if (await lstatOptional(join(installDir, '.ccg', 'local-source.json'))) {
+    return installLocalLinks(workflowIds, installDir, config)
+  }
   const saved = await readCcgConfig(join(installDir, '.ccg', 'config.toml'))
   const ctx = createInstallContext(
     installDir,
@@ -179,6 +178,9 @@ export async function syncRoutingTemplates(
     skillsMode?: 'legacy' | 'native'
   }
 ): Promise<InstallResult> {
+  if (await lstatOptional(join(installDir, '.ccg', 'local-source.json'))) {
+    return installLocalLinks(workflowIds, installDir, config)
+  }
   const saved = await readCcgConfig(join(installDir, '.ccg', 'config.toml'))
   const ctx = createInstallContext(
     installDir,

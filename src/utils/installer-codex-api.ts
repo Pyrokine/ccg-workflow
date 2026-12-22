@@ -150,7 +150,8 @@ function registerSponsorProvider(providers: Record<string, unknown>, sponsor: Sp
 function removeSponsorProvider(
   config: Record<string, unknown>,
   providers: Record<string, unknown> | null,
-  sponsor: SponsorGateway
+  sponsor: SponsorGateway,
+  preserveActive: boolean
 ): CodexSponsorResult {
   if (!providers || !hasOwn(providers, sponsor.id)) {
     return {
@@ -160,12 +161,15 @@ function removeSponsorProvider(
       message: `${sponsor.name} not present in Codex config`,
     }
   }
-  if (!isCcgProvider(providers[sponsor.id], sponsor.codex)) {
+  if (
+    (preserveActive && config.model_provider === sponsor.id) ||
+    !isCcgProvider(providers[sponsor.id], sponsor.codex)
+  ) {
     return {
       id: sponsor.id,
       success: true,
       status: 'preserved',
-      message: `${sponsor.name} provider is user-managed and was left unchanged`,
+      message: `${sponsor.name} provider is active or user-managed and was left unchanged`,
     }
   }
   delete providers[sponsor.id]
@@ -235,7 +239,10 @@ async function configureSponsors(
   }
 }
 
-async function removeSponsors(sponsors: readonly SponsorGateway[]): Promise<CodexSponsorsResult> {
+async function removeSponsors(
+  sponsors: readonly SponsorGateway[],
+  preserveActive = false
+): Promise<CodexSponsorsResult> {
   const configPath = join(homedir(), '.codex', 'config.toml')
 
   try {
@@ -255,7 +262,7 @@ async function removeSponsors(sponsors: readonly SponsorGateway[]): Promise<Code
     let changed = false
 
     for (const sponsor of sponsors) {
-      const result = removeSponsorProvider(config, providers, sponsor)
+      const result = removeSponsorProvider(config, providers, sponsor, preserveActive)
       if (result.status === 'removed') {
         changed = true
       }
@@ -351,10 +358,7 @@ export async function removeSponsorsFromCodex(ids: readonly string[]): Promise<C
     }
     sponsors.push(sponsor)
   }
-  if (sponsors.length === 0) {
-    return { success: true, results: [], message: 'No managed Codex sponsors to remove' }
-  }
-  return removeSponsors(sponsors)
+  return removeSponsors(sponsors, true)
 }
 
 export async function removeAllSponsorsFromCodex(): Promise<CodexSponsorsResult> {

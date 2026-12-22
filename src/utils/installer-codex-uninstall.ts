@@ -115,7 +115,10 @@ async function removeCodexRuntime(codexHome: string, plan: UninstallPlan, change
 async function removeCodexSponsors(plan: UninstallPlan, changes: Changes): Promise<void> {
   const { manifest } = plan
   const { removed, skipped } = changes
-  const sponsorApis = await removeSponsorsFromCodex(manifest?.sponsorProviderIds || [])
+  if (!manifest?.sponsorProviderIds.length) {
+    return
+  }
+  const sponsorApis = await removeSponsorsFromCodex(manifest.sponsorProviderIds)
   if (!sponsorApis.success) {
     throw new Error(sponsorApis.message)
   }
@@ -123,7 +126,7 @@ async function removeCodexSponsors(plan: UninstallPlan, changes: Changes): Promi
     if (result.status === 'removed') {
       removed.push(`~/.codex/config.toml [model_providers.${result.id}]`)
     } else if (result.status === 'preserved') {
-      skipped.push(`~/.codex/config.toml [model_providers.${result.id}] (modified after installation; preserved)`)
+      skipped.push(`~/.codex/config.toml [model_providers.${result.id}] (in use or modified; preserved)`)
     }
   }
 }
@@ -196,7 +199,7 @@ export async function uninstallCodexMode(): Promise<{ success: boolean; removed:
     }
     const plan = await prepareCodexUninstall(codexHome)
     await ensureCodexPathLayout(codexHome)
-    backup = await createCodexBackup(codexHome)
+    backup = await createCodexBackup(codexHome, Boolean(plan.manifest?.sponsorProviderIds.length))
     await removeCodexAgents(codexHome, plan, changes)
     await removeCodexHooks(codexHome, plan, changes)
     await removeCodexRuntime(codexHome, plan, changes)

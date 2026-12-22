@@ -228,6 +228,19 @@ describe('CCG doctor inventory', () => {
     expect(missingHost.checks.find((c) => c.id === 'cli.codex')?.status).toBe('fail')
   })
 
+  it('uses Codex defaults only when the user config is absent', async () => {
+    await codexInstall()
+    const path = join(home, '.codex', 'config.toml')
+    await fs.remove(path)
+    const inspect = async () => (await collectDoctorReport(deps())).checks.find((c) => c.id === 'codex.config')
+    expect(await inspect()).toMatchObject({ status: 'skip', detail: expect.stringContaining('defaults') })
+    await fs.writeFile(path, '[features]\nhooks = false\n')
+    expect(await inspect()).toMatchObject({ status: 'fail' })
+    await fs.remove(path)
+    await fs.ensureDir(path)
+    expect(await inspect()).toMatchObject({ status: 'fail' })
+  })
+
   it('still requires Claude config in both modes and valid Codex artifacts in standalone mode', async () => {
     await codexInstall()
     await claudeInstall()

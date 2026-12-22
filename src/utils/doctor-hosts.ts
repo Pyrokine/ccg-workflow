@@ -1,10 +1,10 @@
 import fs from 'fs-extra'
 import { homedir } from 'node:os'
 import { join } from 'pathe'
-import { parse } from 'smol-toml'
 import type { DoctorCheck, DoctorReport, RecordValue } from './doctor-common'
 import { check, files, isRegularFile, readText, record } from './doctor-common'
-import { CODEX_MANAGED_FILES, TASK_STATE_RUNTIME_FILES } from './installer-codex-files'
+import { assertCodexModeFeatures, parseCodexConfig } from './installer-codex-content'
+import { CODEX_MANAGED_FILES, readOptionalCodexFile, TASK_STATE_RUNTIME_FILES } from './installer-codex-files'
 
 const REQUIRED_CODEX_MODE_FILES = ['.ccg/codex-mode.json', ...CODEX_MANAGED_FILES]
 const CODEX_MANAGED_BLOCK_START_PREFIX = '<!-- CCG:START'
@@ -245,14 +245,23 @@ async function codexHookRegistered(codexDir: string): Promise<boolean> {
   }
 }
 
-async function validCodexConfig(codexDir: string): Promise<boolean> {
-  const configText = await readText(join(codexDir, 'config.toml'))
+async function checkCodexConfig(codexDir: string): Promise<DoctorCheck> {
   try {
-    const config = configText !== null ? record(parse(configText)) : null
-    return config !== null && record(config.features).hooks !== false && record(config.features).multi_agent !== false
+    const file = await readOptionalCodexFile(join(codexDir, 'config.toml'))
+    if (!file) {
+      return check('codex.config', 'Codex config', 'skip', 'No config.toml; using Codex defaults')
+    }
+    assertCodexModeFeatures(parseCodexConfig(file.content))
+    return check('codex.config', 'Codex config', 'pass', 'Readable Codex TOML')
   } catch {
     /* Configuration contents and errors may contain provider secrets. */
-    return false
+    return check(
+      'codex.config',
+      'Codex config',
+      'fail',
+      'Unreadable or invalid Codex TOML, or required features disabled',
+      'Check config.toml and ensure hooks and multi_agent are enabled.'
+    )
   }
 }
 
@@ -260,7 +269,6 @@ export async function codexChecks(codexDir: string, status: CodexModeStatus): Pr
   const required = REQUIRED_CODEX_MODE_FILES
   const present = await Promise.all(required.map((path) => isRegularFile(join(codexDir, path))))
   const hookRegistered = await codexHookRegistered(codexDir)
-  const validConfig = await validCodexConfig(codexDir)
   return [
     check(
       'codex.agents',
@@ -283,12 +291,6 @@ export async function codexChecks(codexDir: string, status: CodexModeStatus): Pr
       hookRegistered ? 'CCG workflow hook registered' : 'CCG workflow hook not registered',
       'Run ccg codex-mode install.'
     ),
-    check(
-      'codex.config',
-      'Codex config',
-      validConfig ? 'pass' : 'fail',
-      validConfig ? 'Readable Codex TOML' : 'Missing or invalid Codex TOML',
-      'Run ccg codex-mode install or repair the existing Codex config.toml.'
-    ),
+    await checkCodexConfig(codexDir),
   ]
 }

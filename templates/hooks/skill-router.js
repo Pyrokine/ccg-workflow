@@ -8,10 +8,11 @@
 try {
   const fs = require('fs');
   const path = require('path');
-  const { outputHook, readHookInput, readFileBounded, escapeXml } = require('./task-utils.js');
+  const { outputHook, readHookInput, readFileBounded, readLocalInstallation, escapeXml } = require('./task-utils.js');
 
-  // Direct template execution keeps legacy defaults; installed Hooks contain serialized configuration.
+  // Linked Hooks read the same configuration snapshot from installation metadata.
   const routing = JSON.parse('{{HOOK_CONFIG_JSON}}'.replace(/^\{\{HOOK_CONFIG_JSON}}$/, '{}'));
+  Object.assign(routing, readLocalInstallation()?.hookConfig);
   const homeDir = process.env.HOME || process.env.USERPROFILE || '';
   const installDir = routing.installDir || path.join(homeDir, '.claude');
 
