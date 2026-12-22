@@ -173,7 +173,7 @@ function operationMigrateLegacy(projectRoot, sessionKey, request) {
 function canonicalizeLegacyTask(projectRoot, taskResult, diagnostics) {
   const raw = taskResult.raw;
   const now = new Date().toISOString();
-  const git = getGitInfo(projectRoot);
+  const git = getGitInfo(projectRoot, false);
   const status = normalizeLegacyTaskStatus(raw.status);
   if (!status) {
     fail('TASK_INVALID', `Legacy task status is invalid: ${taskResult.task.id}`);

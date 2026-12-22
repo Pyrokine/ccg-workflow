@@ -8,6 +8,16 @@ const fs = require('fs');
 const path = require('path');
 const { createHash, randomUUID } = require('crypto');
 const { execFileSync } = require('child_process');
+const projectContext = require('./project-context.js');
+const {
+  normalizeContextRefs,
+  normalizeDocumentUpdates,
+  normalizeTaskContract,
+  normalizeInputBaseline,
+  inspectTaskAcceptance,
+  projectInputBasis,
+  projectSourcesUnchanged,
+} = projectContext;
 
 const STATE_SCHEMA_VERSION = 2;
 const BINDING_SCHEMA_VERSION = 1;
@@ -244,7 +254,16 @@ function validateRuntimePath(projectRoot, relativePath, options) {
     if (!isPathInside(rootReal, candidateReal)) {
       return { ok: false, code: 'RUNTIME_PATH_INVALID', message: `Runtime path escapes project root: ${relativePath}` };
     }
-  } catch {
+  } catch (error) {
+    if (opts.allowMissing && error && error.code === 'ENOENT') {
+      const parentRelative = segments.slice(0, -1).join('/');
+      const parent = parentRelative
+        ? validateRuntimePath(root, parentRelative, { kind: 'directory' })
+        : { ok: fs.existsSync(root) };
+      if (parent.ok) {
+        return { ok: true, path: candidate, exists: false, missingAt: normalized };
+      }
+    }
     return { ok: false, code: 'RUNTIME_PATH_INVALID', message: `Cannot resolve runtime path: ${relativePath}` };
   }
   return { ok: true, path: candidate, exists: true };
@@ -254,21 +273,43 @@ function readFileBounded(filePath, maxBytes) {
   const limit = Number.isInteger(maxBytes) && maxBytes >= 0 ? maxBytes : DOCUMENT_LIMIT;
   let fd;
   try {
-    const stat = fs.lstatSync(filePath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
+    const before = fs.lstatSync(filePath, { bigint: true });
+    if (before.isSymbolicLink() || !before.isFile()) {
       return { ok: false, code: 'NOT_A_REGULAR_FILE', filePath };
     }
-    fd = fs.openSync(filePath, 'r');
-    const bytesToRead = Math.min(stat.size, limit + 1);
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd, { bigint: true });
+    const identity = (value) => [value.dev, value.ino, value.size, value.mtimeNs, value.ctimeNs].map(String).join(':');
+    if (!stat.isFile() || identity(before) !== identity(stat)) {
+      throw new Error('SOURCE_CHANGED');
+    }
+    const bytesToRead = Math.min(Number(stat.size), limit + 1);
     const buffer = Buffer.alloc(bytesToRead);
-    const bytesRead = fs.readSync(fd, buffer, 0, bytesToRead, 0);
-    const truncated = stat.size > limit;
+    let bytesRead = 0;
+    while (bytesRead < bytesToRead) {
+      const count = fs.readSync(fd, buffer, bytesRead, bytesToRead - bytesRead, bytesRead);
+      if (count === 0) {
+        break;
+      }
+      bytesRead += count;
+    }
+    const current = fs.lstatSync(filePath, { bigint: true });
+    if (
+      bytesRead !== bytesToRead ||
+      identity(stat) !== identity(fs.fstatSync(fd, { bigint: true })) ||
+      current.isSymbolicLink() ||
+      identity(stat) !== identity(current)
+    ) {
+      throw new Error('SOURCE_CHANGED');
+    }
+    const truncated = stat.size > BigInt(limit);
     const contentBuffer = truncated ? buffer.subarray(0, limit) : buffer.subarray(0, bytesRead);
     return {
       ok: true,
       content: contentBuffer.toString('utf-8'),
       truncated,
-      size: stat.size,
+      size: Number(stat.size),
+      identity: identity(stat),
       filePath,
     };
   } catch (error) {
@@ -297,8 +338,97 @@ function readFileSafe(filePath, maxBytes) {
   return result.content + (result.truncated ? '\n...(truncated)' : '');
 }
 
+function readLocalInstallation() {
+  if (!process.argv[1]) {
+    return null;
+  }
+  const installDir = path.resolve(path.dirname(process.argv[1]), '..', '..');
+  const result = readJsonDetailed(path.join(installDir, '.ccg', 'local-source.json'), STATE_FILE_LIMIT);
+  if (result.ok && !result.exists) {
+    return null;
+  }
+  const local = result.data;
+  if (
+    !result.ok ||
+    !local ||
+    local.schemaVersion !== 1 ||
+    typeof local.sourceRoot !== 'string' ||
+    !path.isAbsolute(local.sourceRoot) ||
+    !local.hookConfig ||
+    typeof local.hookConfig !== 'object' ||
+    Array.isArray(local.hookConfig) ||
+    local.hookConfig.installDir !== installDir ||
+    !Array.isArray(local.inputs) ||
+    (local.inputs.length === 0 && local.refreshPending !== true) ||
+    local.inputs.some(
+      (entry) =>
+        !entry ||
+        typeof entry.path !== 'string' ||
+        !path.isAbsolute(entry.path) ||
+        !Number.isFinite(entry.mtimeMs) ||
+        !Number.isFinite(entry.size)
+    )
+  ) {
+    throw new Error('LOCAL_SOURCE_METADATA_INVALID: inspect the linked installation metadata');
+  }
+  if (fs.realpathSync(path.join(local.sourceRoot, 'templates', 'hooks')) !== fs.realpathSync(__dirname)) {
+    throw new Error('LOCAL_SOURCE_CHANGED: restore the linked checkout before refreshing');
+  }
+  return { ...local, installDir };
+}
+
+function readHookConfig() {
+  const config = JSON.parse('{{HOOK_CONFIG_JSON}}'.replace(/^\{\{HOOK_CONFIG_JSON}}$/, '{}'));
+  Object.assign(config, readLocalInstallation()?.hookConfig);
+  if (config.interactionMode !== undefined && !['interactive', 'unattended'].includes(config.interactionMode)) {
+    throw Object.assign(new Error('Hook interactionMode must be interactive or unattended'), {
+      code: 'INTERACTION_MODE_INVALID',
+    });
+  }
+  return config;
+}
+
+function syncLocalInstallation() {
+  const local = readLocalInstallation();
+  if (!local) {
+    return;
+  }
+  const changed =
+    local.refreshPending === true ||
+    local.inputs.some((entry) => {
+      try {
+        const stat = fs.statSync(entry.path);
+        return stat.mtimeMs !== entry.mtimeMs || stat.size !== entry.size;
+      } catch (error) {
+        if (error.code === 'ENOENT') {
+          return true;
+        }
+        throw error;
+      }
+    });
+  if (changed) {
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          path.join(local.sourceRoot, 'bin', 'link-local.mjs'),
+          '--refresh-if-linked',
+          '--install-dir',
+          local.installDir,
+        ],
+        { cwd: local.sourceRoot, stdio: 'pipe' }
+      );
+    } catch {
+      throw new Error('LOCAL_SOURCE_REFRESH_FAILED: run the local link command to inspect the failure');
+    }
+  }
+}
+
 function readJsonDetailed(filePath, maxBytes) {
-  const source = readFileBounded(filePath, maxBytes || DOCUMENT_LIMIT);
+  let source = readFileBounded(filePath, maxBytes || DOCUMENT_LIMIT);
+  if (!source.ok && source.error?.message === 'SOURCE_CHANGED') {
+    source = readFileBounded(filePath, maxBytes || DOCUMENT_LIMIT);
+  }
   if (!source.ok) {
     if (source.code === 'NOT_FOUND') {
       return { ok: true, exists: false, data: null, raw: null };
@@ -324,18 +454,42 @@ function validateTransactionTarget(taskId, target, operation) {
     return operation === 'start';
   }
   if (isSessionBindingTarget(target)) {
-    return ['start', 'finish', 'takeover'].includes(operation);
+    return ['start', 'finish', 'takeover', 'register-work', 'handoff-work'].includes(operation);
   }
   const prefix = `.ccg/tasks/${taskId}/`;
   if (!target.startsWith(prefix)) {
     return false;
   }
   const relative = target.slice(prefix.length);
+  if (/^work\/[a-z0-9]+(?:-[a-z0-9]+)*\.json$/.test(relative)) {
+    return [
+      'register-work',
+      'update-work',
+      'work-receipt',
+      'handoff-work',
+      'checkpoint',
+      'write-artifact',
+      'cleanup-work',
+      'takeover',
+    ].includes(operation);
+  }
+  if (/^work\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(relative)) {
+    return operation === 'checkpoint';
+  }
+  if (/^work\/[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9]+(?:[._-][a-z0-9]+)*\.md$/.test(relative) && !relative.includes('..')) {
+    return operation === 'write-artifact';
+  }
   if (relative === 'task.json') {
-    return operation !== 'takeover';
+    return !['takeover', 'register-work', 'update-work', 'work-receipt', 'cleanup-work'].includes(operation);
+  }
+  if (/^tmp\/[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(relative) && !relative.includes('..')) {
+    return operation === 'write-artifact';
   }
   if (['requirements.md', 'progress.md', 'analysis.md', 'plan.md', 'review.md'].includes(relative)) {
     return ['start', 'checkpoint', 'update-requirements', 'write-artifact', 'finish'].includes(operation);
+  }
+  if (operation === 'checkpoint' && /^research\/decision-[a-f0-9]{64}\.md$/.test(relative)) {
+    return true;
   }
   return (
     operation === 'write-artifact' &&
@@ -357,8 +511,24 @@ function readPendingTransaction(projectRoot) {
   if (!parsed.exists) {
     return { ok: true, exists: false, path: location.path, transaction: null };
   }
-  const transaction = parsed.data;
-  const operations = new Set(['start', 'checkpoint', 'update-requirements', 'write-artifact', 'finish', 'takeover']);
+  const validated = validateTaskTransaction(projectRoot, parsed.data);
+  return validated.ok ? { ...validated, exists: true, path: location.path } : validated;
+}
+
+function validateTaskTransaction(projectRoot, transaction) {
+  const operations = new Set([
+    'start',
+    'checkpoint',
+    'update-requirements',
+    'write-artifact',
+    'finish',
+    'takeover',
+    'register-work',
+    'update-work',
+    'work-receipt',
+    'handoff-work',
+    'cleanup-work',
+  ]);
   if (
     !transaction ||
     typeof transaction !== 'object' ||
@@ -369,10 +539,10 @@ function readPendingTransaction(projectRoot) {
     !operations.has(transaction.operation) ||
     !isValidTaskId(transaction.taskId) ||
     (transaction.sessionKey !== undefined && !isValidSessionKey(transaction.sessionKey)) ||
+    (transaction.workId !== undefined && !isValidTaskId(transaction.workId)) ||
     !isIsoTimestamp(transaction.createdAt) ||
     !Array.isArray(transaction.writes) ||
-    transaction.writes.length < 1 ||
-    transaction.writes.length > 70
+    transaction.writes.length < 1
   ) {
     return { ok: false, code: 'TRANSACTION_INVALID', message: 'transaction.json has an invalid structure' };
   }
@@ -380,6 +550,7 @@ function readPendingTransaction(projectRoot) {
   let hasTaskWrite = false;
   let hasStateWrite = false;
   let hasSessionWrite = false;
+  let hasWorkWrite = false;
   for (const write of transaction.writes) {
     const target = write && normalizeRelativeProjectPath(write.path);
     if (
@@ -403,17 +574,23 @@ function readPendingTransaction(projectRoot) {
     if (isSessionBindingTarget(target)) {
       hasSessionWrite = true;
     }
+    if (target.startsWith(`.ccg/tasks/${transaction.taskId}/work/`) && target.endsWith('.json')) {
+      hasWorkWrite = true;
+    }
     seen.add(target);
   }
   if (
-    (['start', 'checkpoint', 'update-requirements', 'write-artifact', 'finish'].includes(transaction.operation) &&
-      !hasTaskWrite) ||
+    (['start', 'update-requirements', 'finish'].includes(transaction.operation) && !hasTaskWrite) ||
+    (['checkpoint', 'write-artifact'].includes(transaction.operation) && !hasTaskWrite && !hasWorkWrite) ||
     (transaction.operation === 'start' && !hasStateWrite) ||
-    (['finish', 'takeover'].includes(transaction.operation) && !hasSessionWrite)
+    (transaction.operation === 'finish' && !hasSessionWrite && !transaction.workId) ||
+    (transaction.operation === 'takeover' && !hasSessionWrite) ||
+    (['register-work', 'handoff-work'].includes(transaction.operation) && (!hasWorkWrite || !hasSessionWrite)) ||
+    (['update-work', 'work-receipt', 'cleanup-work'].includes(transaction.operation) && !hasWorkWrite)
   ) {
     return { ok: false, code: 'TRANSACTION_INVALID', message: 'transaction.json is missing a required write' };
   }
-  return { ok: true, exists: true, path: location.path, transaction };
+  return { ok: true, transaction };
 }
 
 function emptyState() {
@@ -566,6 +743,18 @@ function readBinding(projectRoot, sessionKey, stateId) {
     !Number.isSafeInteger(binding.revision) ||
     binding.revision < 1 ||
     (binding.activeTaskId !== null && !isValidTaskId(binding.activeTaskId)) ||
+    (binding.workClaims !== undefined &&
+      (!Array.isArray(binding.workClaims) ||
+        binding.workClaims.some((ref) => !ref || !isValidTaskId(ref.taskId) || !isValidTaskId(ref.workId)))) ||
+    (binding.returnExclusions !== undefined &&
+      (!Array.isArray(binding.returnExclusions) || binding.returnExclusions.some((id) => !isValidTaskId(id)))) ||
+    (binding.returnOverrides !== undefined &&
+      (!binding.returnOverrides ||
+        typeof binding.returnOverrides !== 'object' ||
+        Array.isArray(binding.returnOverrides) ||
+        Object.entries(binding.returnOverrides).some(
+          ([id, target]) => !isValidTaskId(id) || (target !== null && (!isValidTaskId(target) || target === id))
+        ))) ||
     !isIsoTimestamp(binding.createdAt) ||
     !isIsoTimestamp(binding.updatedAt)
   ) {
@@ -588,15 +777,138 @@ function readBinding(projectRoot, sessionKey, stateId) {
     ok: true,
     exists: true,
     binding: {
-      schemaVersion: BINDING_SCHEMA_VERSION,
-      stateId: binding.stateId,
-      revision: binding.revision,
-      activeTaskId: binding.activeTaskId,
-      createdAt: binding.createdAt,
-      updatedAt: binding.updatedAt,
+      ...binding,
     },
     path: location.path,
   };
+}
+
+function readWork(projectRoot, taskId, workId) {
+  if (!isValidTaskId(taskId) || !isValidTaskId(workId)) {
+    return { ok: false, code: 'WORK_INVALID', message: 'Invalid task or work identity' };
+  }
+  const location = validateRuntimePath(projectRoot, `.ccg/tasks/${taskId}/work/${workId}.json`, {
+    allowMissing: true,
+    kind: 'file',
+  });
+  if (!location.ok) {
+    return { ok: false, code: 'WORK_PATH_INVALID', message: location.message };
+  }
+  const parsed = readJsonDetailed(location.path, STATE_FILE_LIMIT);
+  if (!parsed.ok || !parsed.exists) {
+    return {
+      ok: false,
+      code: parsed.exists ? 'WORK_INVALID' : 'WORK_NOT_FOUND',
+      message: `Cannot read work: ${taskId}/${workId}`,
+    };
+  }
+  const work = parsed.data;
+  if (
+    !work ||
+    typeof work !== 'object' ||
+    Array.isArray(work) ||
+    work.schemaVersion !== 1 ||
+    work.taskId !== taskId ||
+    work.id !== workId ||
+    !STATE_ID_PATTERN.test(work.stateId) ||
+    !isValidSessionKey(work.ownerSessionKey) ||
+    (work.claimSessionKey !== undefined && !isValidSessionKey(work.claimSessionKey)) ||
+    !Number.isSafeInteger(work.revision) ||
+    work.revision < 1 ||
+    !isNonEmptyString(work.responsibility, 2048) ||
+    !isIsoTimestamp(work.createdAt) ||
+    !isIsoTimestamp(work.updatedAt) ||
+    !['open', 'waiting', 'completed', 'cancelled'].includes(work.status) ||
+    !Array.isArray(work.runs) ||
+    !work.runs.length ||
+    !Array.isArray(work.artifacts) ||
+    !Array.isArray(work.materials) ||
+    !Array.isArray(work.sharedWritePaths) ||
+    work.sharedWritePaths.some((value) => !normalizeRelativeProjectPath(value)) ||
+    work.runs.some(
+      (run, index) =>
+        !run ||
+        !STATE_ID_PATTERN.test(run.id) ||
+        run.generation !== index + 1 ||
+        ![
+          'launch-unknown',
+          'running',
+          'waiting',
+          'stop-requested',
+          'unknown',
+          'completed',
+          'failed',
+          'stopped',
+          'not-started',
+        ].includes(run.status) ||
+        !isNonEmptyString(run.callId, 1024) ||
+        !isNonEmptyString(run.intentRef, 2048) ||
+        (run.agentId !== null && !isNonEmptyString(run.agentId, 1024)) ||
+        (run.agentIds !== undefined &&
+          (!Array.isArray(run.agentIds) ||
+            run.agentIds.some((id) => !isNonEmptyString(id, 1024)) ||
+            new Set(run.agentIds).size !== run.agentIds.length)) ||
+        !Array.isArray(run.receipts) ||
+        !Array.isArray(run.usage) ||
+        (run.stopConfirmation !== null &&
+          (!run.stopConfirmation ||
+            run.stopConfirmation.hostStopped !== true ||
+            run.stopConfirmation.writesStopped !== true ||
+            run.stopConfirmation.childrenStopped !== true ||
+            !isNonEmptyString(run.stopConfirmation.reference, 2048)))
+    ) ||
+    work.currentRunId !== work.runs[work.runs.length - 1].id
+  ) {
+    return { ok: false, code: 'WORK_INVALID', message: `Invalid work record: ${taskId}/${workId}` };
+  }
+  return { ok: true, work, path: location.path };
+}
+
+function listTaskWorks(projectRoot, taskId) {
+  const location = validateRuntimePath(projectRoot, `.ccg/tasks/${taskId}/work`, {
+    allowMissing: true,
+    kind: 'directory',
+  });
+  if (!location.ok) {
+    return location;
+  }
+  const works = [];
+  if (location.exists) {
+    for (const entry of fs.readdirSync(location.path, { withFileTypes: true })) {
+      if (!entry.name.endsWith('.json')) {
+        continue;
+      }
+      const result = readWork(projectRoot, taskId, entry.name.slice(0, -5));
+      if (!result.ok) {
+        return result;
+      }
+      works.push(result.work);
+    }
+  }
+  return { ok: true, works };
+}
+
+function workHoldsClaim(work) {
+  const run = work.runs.find((entry) => entry.id === work.currentRunId);
+  return !['completed', 'cancelled'].includes(work.status) || !run || !run.stopConfirmation;
+}
+
+function sessionWorks(projectRoot, binding) {
+  const works = [];
+  for (const ref of binding.workClaims || []) {
+    const result = readWork(projectRoot, ref.taskId, ref.workId);
+    if (!result.ok) {
+      return result;
+    }
+    if (
+      result.work.ownerSessionKey === binding.sessionKey ||
+      result.work.claimSessionKey === binding.sessionKey ||
+      !binding.sessionKey
+    ) {
+      works.push(result.work);
+    }
+  }
+  return { ok: true, works };
 }
 
 function listBindings(projectRoot, stateId) {
@@ -677,8 +989,89 @@ function normalizeSpecRef(ref, allowLegacyRoles) {
   };
 }
 
-function validateCanonicalTask(rawTask, taskId) {
-  if (rawTask.schemaVersion !== TASK_SCHEMA_VERSION) {
+function decisionRequestError(value, gate) {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    Object.keys(value).some((key) => key !== 'questions') ||
+    !Array.isArray(value.questions) ||
+    value.questions.length < 1 ||
+    value.questions.length > 4
+  ) {
+    return 'decisionRequest must contain one to four questions';
+  }
+  if (
+    gate !== undefined &&
+    gate !== 'user_approval_required' &&
+    gate !== 'spec_artifacts_must_be_tracked' &&
+    !(typeof gate === 'string' && gate.startsWith('user_approval_required:'))
+  ) {
+    return 'decisionRequest requires a user decision gate';
+  }
+  const seen = new Set();
+  for (const question of value.questions) {
+    if (
+      !question ||
+      typeof question !== 'object' ||
+      Array.isArray(question) ||
+      Object.keys(question).some((key) => !['question', 'basis', 'change', 'previousDecision'].includes(key)) ||
+      !['question', 'basis', 'change'].every((key) => isNonEmptyString(question[key], 1024)) ||
+      (question.previousDecision !== undefined && !isNonEmptyString(question.previousDecision, 256))
+    ) {
+      return 'Each decision question requires question, basis and change; previousDecision is an optional receipt id';
+    }
+    const name = question.question.trim().replace(/\s+/g, ' ');
+    if (seen.has(name) || question.basis.trim() === question.change.trim()) {
+      return 'Decision questions must be distinct and describe a change from their existing basis';
+    }
+    seen.add(name);
+  }
+  if (
+    byteLength(JSON.stringify(value)) > REQUIREMENTS_LIMIT ||
+    byteLength(escapeXml(JSON.stringify(value))) > REQUIREMENTS_LIMIT
+  ) {
+    return 'decisionRequest exceeds the task context budget';
+  }
+  return null;
+}
+
+function decisionContextError(value) {
+  if (value === undefined) {
+    return null;
+  }
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    Object.keys(value).some((key) => !['revision', 'sessionKey', 'callId', 'target'].includes(key)) ||
+    (value.revision !== null && (!Number.isSafeInteger(value.revision) || value.revision < 1)) ||
+    (value.sessionKey === null
+      ? value.callId !== null || value.target !== undefined
+      : !isValidSessionKey(value.sessionKey) || !isNonEmptyString(value.callId, 233))
+  ) {
+    return 'Decision context requires a request revision and paired source session/call identities';
+  }
+  if (
+    value.target !== undefined &&
+    (!value.target ||
+      typeof value.target !== 'object' ||
+      Object.keys(value.target).some((key) => !['taskId', 'workId', 'runId'].includes(key)) ||
+      !isValidTaskId(value.target.taskId) ||
+      !isValidTaskId(value.target.workId) ||
+      !isNonEmptyString(value.target.runId, 64))
+  ) {
+    return 'Decision context work target is invalid';
+  }
+  return null;
+}
+
+function validateCanonicalTask(rawTask, taskId, allowMissingTerminalMetadata = false) {
+  const optionalMetadata = allowMissingTerminalMetadata && isTerminalStatus(rawTask.status);
+  if (![TASK_SCHEMA_VERSION, 2, 3, 4].includes(rawTask.schemaVersion)) {
     return `Unsupported task schema version: ${rawTask.schemaVersion}`;
   }
   if (rawTask.id !== taskId || !isValidTaskId(rawTask.id)) {
@@ -702,7 +1095,7 @@ function validateCanonicalTask(rawTask, taskId) {
   if (!VALID_RISKS.has(rawTask.risk)) {
     return 'Task risk is invalid';
   }
-  if (!isNonEmptyString(rawTask.domain, 64)) {
+  if (!(optionalMetadata && rawTask.domain === undefined) && !isNonEmptyString(rawTask.domain, 64)) {
     return 'Task domain is invalid';
   }
   if (!isNonEmptyString(rawTask.scope, 1024)) {
@@ -729,6 +1122,70 @@ function validateCanonicalTask(rawTask, taskId) {
   if (!Array.isArray(rawTask.specRefs) || rawTask.specRefs.length > 32) {
     return 'Task specRefs is invalid';
   }
+  if (rawTask.schemaVersion === 1 && (rawTask.contextRefs !== undefined || rawTask.documentUpdates !== undefined)) {
+    return 'Project context fields require task schemaVersion 2';
+  }
+  if (rawTask.schemaVersion === 1 && (rawTask.decisionRequest !== undefined || rawTask.decisionContext !== undefined)) {
+    return 'Decision requests require task schemaVersion 2';
+  }
+  if (rawTask.interactionMode !== undefined || rawTask.schemaVersion === 3) {
+    if (rawTask.schemaVersion < 3) {
+      return 'interactionMode requires task schemaVersion 3';
+    }
+    if (!['interactive', 'unattended'].includes(rawTask.interactionMode)) {
+      return 'Task interactionMode must be interactive or unattended';
+    }
+  }
+  const contextError = decisionContextError(rawTask.decisionContext);
+  if (
+    contextError ||
+    rawTask.decisionContext?.revision > rawTask.revision ||
+    (rawTask.decisionContext?.target && rawTask.decisionContext.target.taskId !== taskId)
+  ) {
+    return contextError || 'Decision context differs from its task or revision';
+  }
+  const decisionError = decisionRequestError(rawTask.decisionRequest, rawTask.gate);
+  if (decisionError) {
+    return decisionError;
+  }
+  try {
+    normalizeContextRefs(rawTask.contextRefs);
+    normalizeDocumentUpdates(rawTask.documentUpdates, true);
+    if (rawTask.contract !== undefined || rawTask.contractOrigin !== undefined) {
+      if (rawTask.schemaVersion !== 4 || !rawTask.contract || !rawTask.contractOrigin) {
+        return 'Task contracts require schemaVersion 4 and a retained contractOrigin';
+      }
+      normalizeTaskContract(rawTask.contract);
+      normalizeTaskContract(rawTask.contractOrigin);
+      normalizeInputBaseline(rawTask.inputBaseline, rawTask.contract);
+      if (
+        !Array.isArray(rawTask.contractChanges) ||
+        rawTask.contractChanges.some(
+          (change) =>
+            !change ||
+            !isNonEmptyString(change.reference, 2048) ||
+            !isNonEmptyString(change.reason, 2048) ||
+            !/^[a-f0-9]{64}$/.test(change.previous) ||
+            !Number.isSafeInteger(change.revision) ||
+            change.revision < 1 ||
+            change.revision > rawTask.revision
+        )
+      ) {
+        return 'Task contract change references are invalid';
+      }
+    }
+    if (
+      rawTask.decisionSync !== undefined &&
+      rawTask.decisionSync !== null &&
+      (rawTask.schemaVersion !== 4 ||
+        !isNonEmptyString(rawTask.decisionSync.callId, 1024) ||
+        !new RegExp(`^\\.ccg/tasks/${taskId}/research/decision-[a-f0-9]{64}\\.md$`).test(rawTask.decisionSync.path))
+    ) {
+      return 'Task pending decision receipt is invalid';
+    }
+  } catch (error) {
+    return error.message;
+  }
   if (rawTask.branchAtCreation !== null && !isNonEmptyString(rawTask.branchAtCreation, 512)) {
     return 'Task branchAtCreation is invalid';
   }
@@ -738,10 +1195,18 @@ function validateCanonicalTask(rawTask, taskId) {
   ) {
     return 'Task headAtCreation is invalid';
   }
-  if (!isIsoTimestamp(rawTask.createdAt) || !isIsoTimestamp(rawTask.updatedAt)) {
+  if (
+    ['createdAt', 'updatedAt'].some(
+      (field) => !(optionalMetadata && rawTask[field] === undefined) && !isIsoTimestamp(rawTask[field])
+    )
+  ) {
     return 'Task timestamps are invalid';
   }
-  if (rawTask.finishedAt !== null && !isIsoTimestamp(rawTask.finishedAt)) {
+  if (
+    !(optionalMetadata && rawTask.finishedAt === undefined) &&
+    rawTask.finishedAt !== null &&
+    !isIsoTimestamp(rawTask.finishedAt)
+  ) {
     return 'Task finishedAt is invalid';
   }
   if (rawTask.status === 'open' && rawTask.finishedAt !== null) {
@@ -796,7 +1261,7 @@ function readTask(projectRoot, taskId, options) {
     const error = validateCanonicalTask(rawTask, taskId);
     if (error) {
       const code = error.startsWith('Unsupported') ? 'UNSUPPORTED_TASK_SCHEMA' : 'TASK_INVALID';
-      return { ok: false, code, message: `${error}: ${taskId}` };
+      return { ok: false, code, message: `${error}: ${taskId}`, raw: rawTask };
     }
     status = rawTask.status;
   }
@@ -816,6 +1281,14 @@ function readTask(projectRoot, taskId, options) {
     duplicateKeys.add(key);
   }
 
+  if (!legacy) {
+    if (rawTask.contextRefs !== undefined) {
+      rawTask.contextRefs = normalizeContextRefs(rawTask.contextRefs);
+    }
+    if (rawTask.documentUpdates !== undefined) {
+      rawTask.documentUpdates = normalizeDocumentUpdates(rawTask.documentUpdates, true);
+    }
+  }
   const task = legacy
     ? {
         ...rawTask,
@@ -859,6 +1332,7 @@ function listTasks(projectRoot, options) {
   const tasks = [];
   const orphans = [];
   const legacyTaskIds = [];
+  const diagnostics = [];
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (entry.name === 'archive') {
       continue;
@@ -876,18 +1350,36 @@ function listTasks(projectRoot, options) {
     }
     const result = readTask(projectRoot, entry.name, { allowLegacy: opts.allowLegacy === true });
     if (!result.ok) {
+      if (
+        opts.openOnly &&
+        result.code === 'TASK_INVALID' &&
+        result.raw &&
+        isTerminalStatus(result.raw.status) &&
+        !validateCanonicalTask(result.raw, entry.name, true)
+      ) {
+        const refs = result.raw.specRefs.map((ref) => normalizeSpecRef(ref, false));
+        if (
+          refs.every((ref) => ref && normalizeRelativeProjectPath(ref.path)) &&
+          new Set(refs.map((ref) => `${ref.path}\0${ref.section}`)).size === refs.length
+        ) {
+          diagnostics.push(`TERMINAL_TASK_METADATA_MISSING:${entry.name}: ${result.message}`);
+          continue;
+        }
+      }
       return result;
     }
     if (result.legacy) {
       legacyTaskIds.push(entry.name);
     }
-    tasks.push(result.task);
+    if (!opts.openOnly || result.task.status === 'open') {
+      tasks.push(result.task);
+    }
   }
-  return { ok: true, tasks, orphans, legacyTaskIds };
+  return { ok: true, tasks, orphans, legacyTaskIds, diagnostics };
 }
 
 function listOpenTasks(projectRoot, options) {
-  const result = listTasks(projectRoot, options);
+  const result = listTasks(projectRoot, { ...options, openOnly: true });
   if (!result.ok) {
     return result;
   }
@@ -898,35 +1390,82 @@ function listOpenTasks(projectRoot, options) {
       message: `Task directories without task.json: ${result.orphans.join(', ')}`,
     };
   }
-  return { ok: true, tasks: result.tasks.filter((task) => task.status === 'open'), orphans: result.orphans };
+  return { ok: true, tasks: result.tasks, orphans: result.orphans, diagnostics: result.diagnostics || [] };
 }
 
-function getGitInfo(projectRoot) {
+function gitExecutable(cwd) {
+  const windows = process.platform === 'win32';
+  const names = windows ? ['git.exe', 'git.com'] : ['git'];
+  const excluded = [fs.realpathSync.native(cwd), process.cwd()];
+  for (const entry of (process.env.PATH || '').split(path.delimiter)) {
+    const dir = windows ? entry.replace(/^"(.*)"$/u, '$1') : entry;
+    if (!path.isAbsolute(dir) || (windows && path.parse(dir).root.length === 1)) {
+      continue;
+    }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      if (isExecutableOutside(file, excluded)) {
+        return file;
+      }
+    }
+  }
+  throw new Error('Git executable not found in absolute PATH directories');
+}
+
+function isExecutableOutside(file, excluded) {
   try {
-    const branch = execFileSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], {
-      cwd: projectRoot,
-      stdio: 'pipe',
-      encoding: 'utf-8',
-    }).trim();
-    const commit = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: projectRoot,
-      stdio: 'pipe',
-      encoding: 'utf-8',
-    }).trim();
-    const status = execFileSync('git', ['status', '--porcelain'], {
-      cwd: projectRoot,
-      stdio: 'pipe',
-      encoding: 'utf-8',
-    }).trim();
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      return false;
+    }
+    fs.accessSync(file, fs.constants.X_OK);
+    const allowed = (dir) => excluded.every((root) => path.relative(root, dir) !== '');
+    return allowed(path.dirname(file)) && allowed(path.dirname(fs.realpathSync.native(file)));
+  } catch {
+    return false;
+  }
+}
+
+function runGit(cwd, args, stdio = ['ignore', 'pipe', 'pipe']) {
+  return execFileSync(gitExecutable(cwd), args, {
+    cwd,
+    stdio,
+    encoding: 'utf8',
+    windowsHide: true,
+    env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+  });
+}
+
+function gitBranch(projectRoot) {
+  return runGit(projectRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).trim();
+}
+
+function taskBranchDiagnostics(projectRoot, task) {
+  if (task.branchAtCreation) {
+    try {
+      const branch = gitBranch(projectRoot);
+      if (branch && branch !== 'unknown' && branch !== 'HEAD' && branch !== task.branchAtCreation) {
+        return [`BRANCH_CHANGED:${task.branchAtCreation}->${branch}`];
+      }
+    } catch {
+      // A detached HEAD has no branch to compare.
+    }
+  }
+  return [];
+}
+
+function getGitInfo(projectRoot, includeStatus = true) {
+  try {
+    const branch = gitBranch(projectRoot);
+    const commit = runGit(projectRoot, ['rev-parse', 'HEAD']).trim();
+    if (!includeStatus) {
+      return { branch, commit, detached: false };
+    }
+    const status = runGit(projectRoot, ['status', '--porcelain']).trim();
     return { branch, commit, dirtyCount: status ? status.split('\n').length : 0, detached: false };
   } catch {
     let commit = null;
     try {
-      commit = execFileSync('git', ['rev-parse', 'HEAD'], {
-        cwd: projectRoot,
-        stdio: 'pipe',
-        encoding: 'utf-8',
-      }).trim();
+      commit = runGit(projectRoot, ['rev-parse', 'HEAD']).trim();
     } catch {
       // An unborn or non-Git project has no commit.
     }
@@ -992,17 +1531,22 @@ function taskIdsReservedByBinding(projectRoot, binding) {
   if (!active.ok || active.task.status !== 'open') {
     return [];
   }
-  const reserved = taskIdsReservedByTask(projectRoot, active.task);
-  return reserved.ok ? reserved.taskIds : [active.task.id];
+  const returnToTaskId = Object.prototype.hasOwnProperty.call(binding.returnOverrides || {}, active.task.id)
+    ? binding.returnOverrides[active.task.id]
+    : active.task.returnToTaskId;
+  const reserved = taskIdsReservedByTask(projectRoot, { ...active.task, returnToTaskId });
+  return (reserved.ok ? reserved.taskIds : [active.task.id]).filter(
+    (id) => !(binding.returnExclusions || []).includes(id)
+  );
 }
 
-function claimOwnersForTask(projectRoot, task, claims) {
+function claimOwnersForTask(projectRoot, task, claims, exclusions) {
   const reserved = taskIdsReservedByTask(projectRoot, task);
   if (!reserved.ok) {
     return reserved;
   }
   const owners = new Set();
-  for (const taskId of reserved.taskIds) {
+  for (const taskId of reserved.taskIds.filter((id) => !(exclusions || []).includes(id))) {
     for (const owner of claims.get(taskId) || []) {
       owners.add(owner);
     }
@@ -1013,7 +1557,18 @@ function claimOwnersForTask(projectRoot, task, claims) {
 function collectTaskClaims(projectRoot, bindings) {
   const claims = new Map();
   for (const binding of bindings) {
-    for (const taskId of taskIdsReservedByBinding(projectRoot, binding)) {
+    const taskIds = new Set(taskIdsReservedByBinding(projectRoot, binding));
+    for (const ref of binding.workClaims || []) {
+      const result = readWork(projectRoot, ref.taskId, ref.workId);
+      if (
+        !result.ok ||
+        ((result.work.claimSessionKey || result.work.ownerSessionKey) === binding.sessionKey &&
+          workHoldsClaim(result.work))
+      ) {
+        taskIds.add(ref.taskId);
+      }
+    }
+    for (const taskId of taskIds) {
       const owners = claims.get(taskId) || [];
       owners.push(binding.sessionKey);
       claims.set(taskId, owners);
@@ -1023,7 +1578,7 @@ function collectTaskClaims(projectRoot, bindings) {
 }
 
 function migrationCandidates(projectRoot) {
-  const tasks = listTasks(projectRoot, { allowLegacy: true });
+  const tasks = listTasks(projectRoot, { allowLegacy: true, openOnly: true });
   if (!tasks.ok) {
     return tasks;
   }
@@ -1031,9 +1586,13 @@ function migrationCandidates(projectRoot) {
     ok: true,
     orphans: tasks.orphans,
     legacyTaskIds: tasks.legacyTaskIds,
-    candidates: tasks.tasks
-      .filter((task) => task.status === 'open')
-      .map((task) => ({ id: task.id, title: task.title || task.id, revision: task.revision, status: task.status })),
+    diagnostics: tasks.diagnostics || [],
+    candidates: tasks.tasks.map((task) => ({
+      id: task.id,
+      title: task.title || task.id,
+      revision: task.revision,
+      status: task.status,
+    })),
   };
 }
 
@@ -1060,11 +1619,11 @@ function taskMigrationResolution(projectRoot, base, claims, sessionKey) {
       ...task,
       claimed: claims ? (claims.get(task.id) || []).some((owner) => owner !== sessionKey) : false,
     })),
-    diagnostics: ['TASK_MIGRATION_REQUIRED'],
+    diagnostics: ['TASK_MIGRATION_REQUIRED', ...listed.diagnostics],
   };
 }
 
-function resolveTaskState(projectRoot, sessionKey) {
+function resolveTaskState(projectRoot, sessionKey, checkBranch = true) {
   if (!isValidSessionKey(sessionKey)) {
     return {
       kind: 'invalid',
@@ -1109,7 +1668,7 @@ function resolveTaskState(projectRoot, sessionKey) {
         message: 'state.json schema v1 requires explicit migration before a session can claim a task',
         candidates: listed.candidates,
         orphans: listed.orphans,
-        diagnostics: ['STATE_MIGRATION_REQUIRED'],
+        diagnostics: ['STATE_MIGRATION_REQUIRED', ...listed.diagnostics],
       };
     }
     return {
@@ -1154,6 +1713,7 @@ function resolveTaskState(projectRoot, sessionKey) {
     if (!listed.ok) {
       return { ...base, kind: 'invalid', code: listed.code, message: listed.message, diagnostics: [listed.code] };
     }
+    base.diagnostics.push(...listed.diagnostics);
     if (listed.orphans.length > 0) {
       return {
         ...base,
@@ -1232,7 +1792,11 @@ function resolveTaskState(projectRoot, sessionKey) {
       diagnostics: [bindingList.code],
     };
   }
-  const claims = collectTaskClaims(projectRoot, bindingList.bindings);
+  // 此处只查其他会话的认领冲突，当前会话的工作由快照按原归属读取
+  const claims = collectTaskClaims(
+    projectRoot,
+    bindingList.bindings.filter((item) => item.sessionKey !== sessionKey)
+  );
 
   if (bindingResult.binding.activeTaskId) {
     const taskResult = readTask(projectRoot, bindingResult.binding.activeTaskId);
@@ -1284,7 +1848,10 @@ function resolveTaskState(projectRoot, sessionKey) {
         diagnostics: [returnChain.code],
       };
     }
-    const ownership = claimOwnersForTask(projectRoot, task, claims);
+    const effectiveTask = Object.prototype.hasOwnProperty.call(bindingResult.binding.returnOverrides || {}, task.id)
+      ? { ...task, returnToTaskId: bindingResult.binding.returnOverrides[task.id] }
+      : task;
+    const ownership = claimOwnersForTask(projectRoot, effectiveTask, claims, bindingResult.binding.returnExclusions);
     if (!ownership.ok) {
       return {
         ...base,
@@ -1304,23 +1871,13 @@ function resolveTaskState(projectRoot, sessionKey) {
         diagnostics: ['TASK_CLAIM_CONFLICT'],
       };
     }
-    const git = getGitInfo(projectRoot);
-    const diagnostics = [];
-    if (
-      task.branchAtCreation &&
-      git.branch !== 'unknown' &&
-      git.branch !== 'HEAD' &&
-      task.branchAtCreation !== git.branch
-    ) {
-      diagnostics.push(`BRANCH_CHANGED:${task.branchAtCreation}->${git.branch}`);
-    }
     return {
       ...base,
       kind: 'active',
       task,
       taskRevision: task.revision,
       effectiveStatus: 'in_progress',
-      diagnostics,
+      diagnostics: checkBranch ? taskBranchDiagnostics(projectRoot, task) : [],
     };
   }
 
@@ -1337,6 +1894,7 @@ function resolveTaskState(projectRoot, sessionKey) {
       diagnostics: [openTasks.code],
     };
   }
+  base.diagnostics.push(...openTasks.diagnostics);
   if (openTasks.tasks.length === 0) {
     return { ...base, kind: 'none' };
   }
@@ -1366,7 +1924,7 @@ function resolveTaskState(projectRoot, sessionKey) {
     code: 'SELECTION_REQUIRED',
     message: 'Open tasks exist but none is active for this session',
     candidates,
-    diagnostics: ['SELECTION_REQUIRED'],
+    diagnostics: ['SELECTION_REQUIRED', ...openTasks.diagnostics],
   };
 }
 
@@ -1513,7 +2071,7 @@ function extractMarkdownSection(filePath, section, maxBytes) {
   if (!target) {
     return { ok: false, code: 'SPEC_SECTION_NOT_FOUND', message: 'Spec section is empty' };
   }
-  const source = readFileBounded(filePath, Math.min(maxBytes || SPEC_SOURCE_LIMIT, SPEC_SOURCE_LIMIT));
+  const source = readFileBounded(filePath, maxBytes || SPEC_SOURCE_LIMIT);
   if (!source.ok) {
     return { ok: false, code: 'SPEC_READ_FAILED', message: `Cannot read ${filePath}` };
   }
@@ -1521,7 +2079,13 @@ function extractMarkdownSection(filePath, section, maxBytes) {
   const headings = parseMarkdownHeadings(lines);
   const matchingHeadings = headings.filter((heading) => normalizeHeading(heading.text) === target);
   if (matchingHeadings.length === 0) {
-    return { ok: false, code: 'SPEC_SECTION_NOT_FOUND', message: `Section not found: ${section}` };
+    return source.truncated
+      ? {
+          ok: false,
+          code: 'SPEC_SOURCE_TOO_LARGE',
+          message: `Source exceeds the ${maxBytes || SPEC_SOURCE_LIMIT}-byte scan limit: ${filePath}`,
+        }
+      : { ok: false, code: 'SPEC_SECTION_NOT_FOUND', message: `Section not found: ${section}` };
   }
   if (matchingHeadings.length > 1) {
     return { ok: false, code: 'SPEC_SECTION_AMBIGUOUS', message: `Section heading is duplicated: ${section}` };
@@ -1531,7 +2095,7 @@ function extractMarkdownSection(filePath, section, maxBytes) {
   const nextHeading = headings.find((heading) => heading.index > start && heading.level <= startLevel);
   const end = nextHeading ? nextHeading.index : lines.length;
   const content = lines.slice(start, end).join('\n').trim();
-  return { ok: true, content, truncatedSource: source.truncated };
+  return { ok: true, content, truncatedSource: source.truncated, identity: source.identity };
 }
 
 function validateSpecRef(projectRoot, specRef, options) {
@@ -1551,11 +2115,7 @@ function validateSpecRef(projectRoot, specRef, options) {
     return file;
   }
   try {
-    execFileSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', normalized.path], {
-      cwd: projectRoot,
-      stdio: 'pipe',
-      encoding: 'utf-8',
-    });
+    runGit(projectRoot, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', normalized.path]);
   } catch {
     return { ok: false, code: 'SPEC_NOT_TRACKED', message: `Spec file is not tracked by git: ${normalized.path}` };
   }
@@ -1580,6 +2140,7 @@ function validateSpecRef(projectRoot, specRef, options) {
 
 function collectSpecContext(projectRoot, specRefs, role) {
   const specs = [];
+  const readVersions = [];
   const sortedRefs = [...specRefs].sort((left, right) =>
     `${left.path}#${left.section}`.localeCompare(`${right.path}#${right.section}`)
   );
@@ -1601,8 +2162,9 @@ function collectSpecContext(projectRoot, specRefs, role) {
       };
     }
     specs.push(candidate[candidate.length - 1]);
+    readVersions.push({ path: validated.file.path, identity: validated.section.identity });
   }
-  return { ok: true, specs };
+  return { ok: true, specs, readVersions };
 }
 
 function readContextJsonl(taskDir) {
@@ -1711,7 +2273,59 @@ function roleMatches(roles, role) {
   return roles.includes(role);
 }
 
-function collectSnapshot(projectRoot, resolution, mode, role) {
+function projectUtilities() {
+  return {
+    resolveProjectFile,
+    readFileBounded,
+    normalizeRelativeProjectPath,
+    hasGitMarker,
+    runGit,
+    extractMarkdownSection,
+    roleMatches,
+  };
+}
+
+function collectProjectContext(root, task, role) {
+  return projectContext.collectProjectContext(root, task, role, projectUtilities());
+}
+
+function initializeDocumentUpdates(root, updates, previous) {
+  return projectContext.initializeDocumentUpdates(root, updates, previous, projectUtilities());
+}
+
+function inspectDocumentUpdates(root, task) {
+  return projectContext.inspectDocumentUpdates(root, task, projectUtilities());
+}
+
+function verifyDocumentUpdates(root, task, evidence) {
+  return projectContext.verifyDocumentUpdates(root, task, evidence, projectUtilities());
+}
+
+function acceptanceReferences(projectRoot, task, basis, works) {
+  const artifacts = (task.artifactIndex || [])
+    .filter((entry) => {
+      if (entry.status !== 'available' || entry.inputBasis !== basis) {
+        return false;
+      }
+      const location = validateRuntimePath(projectRoot, entry.path, { kind: 'file' });
+      return location.ok && entry.path.startsWith(`.ccg/tasks/${task.id}/`);
+    })
+    .map((entry) => ({ reference: entry.path, inputBaseline: entry.inputBaseline }));
+  const results = (works || [])
+    .filter(
+      (work) =>
+        work.taskId === task.id &&
+        work.status === 'completed' &&
+        work.adoption === 'accepted' &&
+        !workHoldsClaim(work) &&
+        work.resultInputBasis === basis
+    )
+    .filter((work) => work.resultRef)
+    .map((work) => ({ reference: work.resultRef, inputBaseline: work.inputBaseline }));
+  return [...artifacts, ...results];
+}
+
+function readSnapshotState(projectRoot, resolution, mode) {
   const task = resolution.task;
   if (mode === 'breadcrumb') {
     return {
@@ -1794,11 +2408,16 @@ function collectSnapshot(projectRoot, resolution, mode, role) {
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
         diagnostics.push('PATH_INVALID:research');
       } else {
-        const files = fs
-          .readdirSync(researchDir, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith('.md'))
-          .map((entry) => entry.name)
-          .sort();
+        const sourceIndex = resolution.work ? resolution.work.artifacts : task.artifactIndex;
+        const files = sourceIndex
+          ? sourceIndex
+              .filter((entry) => entry.path.startsWith(`.ccg/tasks/${task.id}/research/`))
+              .map((entry) => path.basename(entry.path))
+          : fs
+              .readdirSync(researchDir, { withFileTypes: true })
+              .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith('.md'))
+              .map((entry) => entry.name)
+              .sort();
         let remaining = RESEARCH_TOTAL_LIMIT;
         for (const file of files.slice(0, 8)) {
           if (remaining <= 0) {
@@ -1832,37 +2451,139 @@ function collectSnapshot(projectRoot, resolution, mode, role) {
     }
   }
 
-  const collectedSpecs = collectSpecContext(projectRoot, task.specRefs, role);
-  if (!collectedSpecs.ok) {
-    const specRef = collectedSpecs.specRef || { path: '?', section: '?' };
+  const indexedWorks = resolution.work
+    ? { ok: true, works: [resolution.work] }
+    : sessionWorks(projectRoot, resolution.binding);
+  if (!indexedWorks.ok) {
     return {
       kind: 'invalid',
       resolution,
       task,
-      code: collectedSpecs.code,
-      message: collectedSpecs.message,
+      code: indexedWorks.code,
+      message: indexedWorks.message,
       documents,
       research,
       specs: [],
-      diagnostics: [...diagnostics, `${collectedSpecs.code}:${specRef.path}#${specRef.section}`],
-      totalBytes: 0,
+      diagnostics: [...diagnostics, indexedWorks.code],
     };
   }
-  const specs = collectedSpecs.specs;
+  const relevantWorks = indexedWorks.works;
+  const artifactIndex = [
+    ...(task.artifactIndex || []),
+    ...relevantWorks.filter((work) => work.taskId === task.id).flatMap((work) => work.artifacts || []),
+    ...['progress', 'plan', 'analysis', 'review']
+      .filter((name) => {
+        const location = validateRuntimePath(projectRoot, `.ccg/tasks/${task.id}/${name}.md`, {
+          allowMissing: true,
+          kind: 'file',
+        });
+        return !documents[name] && location.ok && location.exists;
+      })
+      .map((name) => ({
+        path: `.ccg/tasks/${task.id}/${name}.md`,
+        kind: name,
+        summary: 'Read the source when needed',
+        status: 'source-reference',
+      })),
+  ];
+  return { kind: 'ok', resolution, task, documents, research, artifactIndex, relevantWorks, diagnostics };
+}
 
-  const mandatorySnapshot = { resolution, task, documents: { requirements: documents.requirements }, specs };
-  const mandatoryParts = [
-    renderTaskHeader(mandatorySnapshot, mode, role),
-    renderSpecBlock(specs),
-    renderTaskContext([{ heading: 'Task contract', content: documents.requirements }]),
-  ].filter(Boolean);
+function taskContextSourceKey(task) {
+  return JSON.stringify([task.id, task.domain, task.contextRefs, task.specRefs]);
+}
+
+function readTaskContextSources(projectRoot, task, role = 'all') {
+  const projectContext = collectProjectContext(projectRoot, task, role);
+  const allSpecs = collectSpecContext(projectRoot, task?.specRefs || [], 'all');
+  if (!allSpecs.ok) {
+    const { path: file, section } = allSpecs.specRef;
+    const { TaskStateError } = require('./task-state-core.js');
+    throw Object.assign(new TaskStateError(allSpecs.code, allSpecs.message), {
+      diagnostic: `${allSpecs.code}:${file}#${section}`,
+    });
+  }
+  return {
+    key: task && taskContextSourceKey(task),
+    projectContext,
+    specs: allSpecs.specs,
+    readVersions: [...projectContext.readVersions, ...allSpecs.readVersions],
+  };
+}
+
+function taskContextSourcesUnchanged(projectRoot, sources) {
+  const registry = '.context/current/project.json';
+  const hasExternalSources = sources.projectContext.sources.some((source) => path.isAbsolute(source.path));
+  const specPaths = [...new Set(sources.specs.map((entry) => entry.ref.path))];
+  const paths = hasExternalSources ? [...specPaths, registry] : specPaths;
+  if (paths.length) {
+    try {
+      const tracked = new Set(
+        runGit(projectRoot, ['--literal-pathspecs', 'ls-files', '-z', '--', ...paths]).split('\0')
+      );
+      if (specPaths.some((file) => !tracked.has(file)) || (hasExternalSources && tracked.has(registry))) {
+        return false;
+      }
+    } catch {
+      if (specPaths.length || hasGitMarker(projectRoot)) {
+        return false;
+      }
+    }
+  }
+  return projectSourcesUnchanged(sources);
+}
+
+function collectSnapshot(projectRoot, runtime, mode, role, sources) {
+  const { resolution, task, documents, research, artifactIndex, relevantWorks, diagnostics } = runtime;
+  const { projectContext, specs: allSpecs } = sources;
+  const currentBasis = projectInputBasis(documents.requirements, allSpecs, projectContext, task);
+  const specs = allSpecs.filter((item) => roleMatches(item.ref.roles, role));
+  const workIndex = relevantWorks
+    .filter((work) => workHoldsClaim(work) || work.taskId === task.id)
+    .map((work) => {
+      const run = work.runs.find((entry) => entry.id === work.currentRunId);
+      return {
+        taskId: work.taskId,
+        workId: work.id,
+        workRevision: work.revision,
+        runId: run.id,
+        agentId: run.agentId,
+        status: work.status,
+        execution: run.status,
+        nextAction: work.nextAction,
+        blockedOn: work.blockedOn,
+        path: `.ccg/tasks/${work.taskId}/work/${work.id}.json`,
+        resultRef: work.resultRef || run.resultRef || null,
+        applicability:
+          work.taskId === task.id
+            ? (work.resultInputBasis || work.inputBasis) === currentBasis
+              ? 'current'
+              : 'requirements-changed'
+            : 'check-source-task',
+      };
+    });
+  const knowledgeIndex = [
+    '.context/prefs/coding-style.md',
+    '.context/prefs/workflow.md',
+    '.context/history/commits.md',
+  ].filter((relativePath) => resolveProjectFile(projectRoot, relativePath).ok);
+
+  const mandatorySnapshot = {
+    resolution,
+    task,
+    documents: { requirements: documents.requirements },
+    specs,
+    projectContext,
+    acceptance: inspectTaskAcceptance(task, currentBasis),
+  };
+  const mandatory = renderRequiredTaskContext(mandatorySnapshot, mode, role);
   const contextLimit =
     mode === 'session'
       ? SESSION_TASK_CONTEXT_LIMIT
       : mode === 'authority'
         ? AUTHORITY_CONTEXT_LIMIT
         : AGENT_CONTEXT_LIMIT;
-  if (byteLength(mandatoryParts.join('\n\n')) > contextLimit) {
+  if (byteLength(mandatory) > contextLimit) {
     return {
       kind: 'invalid',
       resolution,
@@ -1878,9 +2599,13 @@ function collectSnapshot(projectRoot, resolution, mode, role) {
   }
 
   const totalBytes =
+    (task.decisionRequest ? byteLength(JSON.stringify(task.decisionRequest)) : 0) +
     Object.values(documents).reduce((sum, value) => sum + byteLength(value), 0) +
     research.reduce((sum, item) => sum + byteLength(item.content), 0) +
-    specs.reduce((sum, item) => sum + byteLength(item.content), 0);
+    specs.reduce((sum, item) => sum + byteLength(item.content), 0) +
+    projectContext.rules
+      .filter((rule) => roleMatches(rule.ref.roles, role))
+      .reduce((sum, rule) => sum + byteLength(rule.content), 0);
   return {
     kind: diagnostics.some((item) => item.startsWith('CONTEXT_')) ? 'partial' : 'ok',
     resolution,
@@ -1896,6 +2621,15 @@ function collectSnapshot(projectRoot, resolution, mode, role) {
     documents,
     research,
     specs,
+    workIndex,
+    artifactIndex,
+    knowledgeIndex,
+    projectContext: {
+      ...projectContext,
+      rules: projectContext.rules.filter((rule) => roleMatches(rule.ref.roles, role)),
+    },
+    inputBasis: currentBasis,
+    acceptance: inspectTaskAcceptance(task, currentBasis),
     diagnostics,
     totalBytes,
   };
@@ -1909,6 +2643,9 @@ function snapshotFingerprint(resolution) {
       resolution.stateRevision,
       resolution.bindingRevision,
       resolution.activeTaskId,
+      resolution.code,
+      resolution.reasonCode,
+      resolution.transactionId,
     ]);
   }
   return JSON.stringify([
@@ -1918,6 +2655,8 @@ function snapshotFingerprint(resolution) {
     resolution.bindingRevision,
     resolution.activeTaskId,
     resolution.taskRevision,
+    resolution.work?.revision,
+    resolution.work?.currentRunId,
   ]);
 }
 
@@ -1941,37 +2680,304 @@ function invalidSnapshot(code, message) {
   };
 }
 
+function resolveWorkTask(projectRoot, sessionKey, target, agentId) {
+  const pending = readPendingTransaction(projectRoot);
+  if (!pending.ok || pending.exists) {
+    return resolveTaskState(projectRoot, sessionKey, false);
+  }
+  const stateResult = readState(projectRoot);
+  if (!stateResult.ok || !stateResult.exists) {
+    return resolveTaskState(projectRoot, sessionKey, false);
+  }
+  const bindingResult = readBinding(projectRoot, sessionKey, stateResult.state.stateId);
+  if (!bindingResult.ok) {
+    return resolveTaskState(projectRoot, sessionKey, false);
+  }
+  const base = resolutionBase(stateResult, bindingResult);
+  const workClaims = target
+    ? (bindingResult.binding.workClaims || []).filter(
+        (ref) => ref.taskId === target.taskId && ref.workId === target.workId
+      )
+    : bindingResult.binding.workClaims;
+  const indexed = sessionWorks(projectRoot, { workClaims, sessionKey });
+  if (!indexed.ok) {
+    return { ...base, kind: 'invalid', code: indexed.code, message: indexed.message, diagnostics: [indexed.code] };
+  }
+  let work;
+  if (target) {
+    work = indexed.works[0];
+  } else {
+    const matches = indexed.works.filter(
+      (item) => item.runs.at(-1).agentId === agentId || item.runs.at(-1).agentIds?.includes(agentId)
+    );
+    const active = matches.filter((item) => workHoldsClaim(item) && !item.runs.at(-1).stopConfirmation);
+    work = active.length === 1 ? active[0] : matches.length === 1 ? matches[0] : null;
+    if (!work || work.runs.at(-1).stopConfirmation) {
+      const bindings = listBindings(projectRoot, stateResult.state.stateId);
+      if (!bindings.ok) {
+        return {
+          ...base,
+          kind: 'invalid',
+          code: bindings.code,
+          message: bindings.message,
+          diagnostics: [bindings.code],
+        };
+      }
+      const delegated = new Map();
+      for (const binding of bindings.bindings) {
+        const registered = sessionWorks(projectRoot, binding);
+        if (!registered.ok) {
+          return {
+            ...base,
+            kind: 'invalid',
+            code: registered.code,
+            message: registered.message,
+            diagnostics: [registered.code],
+          };
+        }
+        for (const candidate of registered.works) {
+          if (
+            (candidate.runs.at(-1).agentId === agentId || candidate.runs.at(-1).agentIds?.includes(agentId)) &&
+            workHoldsClaim(candidate) &&
+            !candidate.runs.at(-1).stopConfirmation
+          ) {
+            delegated.set(`${candidate.taskId}/${candidate.id}`, candidate);
+          }
+        }
+      }
+      if (delegated.size === 1) {
+        work = [...delegated.values()][0];
+      } else if (delegated.size > 1) {
+        work = null;
+      } else if (!work && indexed.works.length === 0) {
+        return resolveTaskState(projectRoot, sessionKey, false);
+      }
+    }
+  }
+  if (!work || work.stateId !== base.stateId || (target?.runId && target.runId !== work.currentRunId)) {
+    return {
+      ...base,
+      kind: 'invalid',
+      code: 'WORK_ASSOCIATION_REQUIRED',
+      message: 'Resolve the registered task, work, and run before continuing',
+      diagnostics: ['WORK_ASSOCIATION_REQUIRED'],
+    };
+  }
+  const taskResult = readTask(projectRoot, work.taskId);
+  if (!taskResult.ok) {
+    return {
+      ...base,
+      kind: 'invalid',
+      code: taskResult.code,
+      message: taskResult.message,
+      diagnostics: [taskResult.code],
+    };
+  }
+  return {
+    ...base,
+    kind: 'active',
+    task: taskResult.task,
+    taskRevision: taskResult.task.revision,
+    effectiveStatus: work.status,
+    work,
+    target: { taskId: work.taskId, workId: work.id, runId: work.currentRunId },
+  };
+}
+
+function resolveQuestionTask(projectRoot, sessionKey, callId) {
+  const current = resolveTaskState(projectRoot, sessionKey, false);
+  if (!['active', 'none', 'selection-required'].includes(current.kind)) {
+    return current;
+  }
+  if (current.task?.decisionContext?.sessionKey === sessionKey && current.task.decisionContext.callId === callId) {
+    return current.task.decisionContext.target
+      ? resolveWorkTask(projectRoot, sessionKey, current.task.decisionContext.target)
+      : current;
+  }
+  const listed = listTasks(projectRoot);
+  if (!listed.ok) {
+    return { ...current, kind: 'invalid', code: listed.code, message: listed.message, diagnostics: [listed.code] };
+  }
+  const matches = listed.tasks.filter(
+    (task) => task.decisionContext?.sessionKey === sessionKey && task.decisionContext.callId === callId
+  );
+  if (matches.length > 1) {
+    return {
+      ...current,
+      kind: 'invalid',
+      code: 'USER_DECISION_SOURCE_CHANGED',
+      message: 'More than one task refers to this question receipt',
+      diagnostics: ['USER_DECISION_SOURCE_CHANGED'],
+    };
+  }
+  if (!matches.length) {
+    return current;
+  }
+  const task = matches[0];
+  if (task.decisionContext.target) {
+    return resolveWorkTask(projectRoot, sessionKey, task.decisionContext.target);
+  }
+  return {
+    ...current,
+    kind: 'active',
+    task,
+    taskRevision: task.revision,
+    effectiveStatus: task.status,
+    questionTarget: { taskId: task.id, callId },
+  };
+}
+
 function buildTaskSnapshot(projectRoot, options) {
   const opts = options || {};
+  let interactionMode;
+  try {
+    interactionMode = readHookConfig().interactionMode || 'interactive';
+  } catch (error) {
+    return invalidSnapshot(error.code || 'HOOK_CONFIG_INVALID', error.message);
+  }
   const mode = opts.mode || 'breadcrumb';
   const role = opts.role === 'all' ? 'all' : VALID_ROLES.has(opts.role) ? opts.role : 'unknown';
   const lockLocation = validateRuntimePath(projectRoot, '.ccg/state.lock', { allowMissing: true, kind: 'file' });
   if (!lockLocation.ok) {
     return invalidSnapshot('STATE_PATH_INVALID', lockLocation.message);
   }
-  const lockPath = lockLocation.path;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (fs.existsSync(lockPath)) {
-      return invalidSnapshot('STATE_LOCKED', 'Task state is being modified; retry after the mutation finishes');
-    }
-    const before = resolveTaskState(projectRoot, opts.sessionKey);
-    if (before.kind !== 'active') {
-      return {
-        kind: before.kind === 'invalid' ? 'invalid' : 'ok',
-        resolution: before,
-        diagnostics: before.diagnostics || [],
-      };
-    }
-    const snapshot = collectSnapshot(projectRoot, before, mode, role);
-    const after = resolveTaskState(projectRoot, opts.sessionKey);
-    if (fs.existsSync(lockPath)) {
-      continue;
-    }
-    if (snapshotFingerprint(before) === snapshotFingerprint(after)) {
-      return snapshot;
-    }
+  const guardLocation = validateRuntimePath(projectRoot, '.ccg/state.guard', {
+    allowMissing: true,
+    kind: 'directory',
+  });
+  if (!guardLocation.ok) {
+    return invalidSnapshot('STATE_PATH_INVALID', guardLocation.message);
   }
-  return invalidSnapshot('STATE_CHANGED', 'Task state changed while building the context snapshot');
+  const lockPath = lockLocation.path;
+  const resolveSnapshot = () =>
+    opts.target || opts.agentId
+      ? resolveWorkTask(projectRoot, opts.sessionKey, opts.target, opts.agentId)
+      : opts.questionCallId
+        ? resolveQuestionTask(projectRoot, opts.sessionKey, opts.questionCallId)
+        : resolveTaskState(projectRoot, opts.sessionKey, false);
+  const stateBusy = () => fs.existsSync(lockPath) || fs.existsSync(guardLocation.path);
+  const capture = (resolution) =>
+    resolution.kind === 'active'
+      ? readSnapshotState(projectRoot, resolution, mode)
+      : {
+          kind: resolution.kind === 'invalid' ? 'invalid' : 'ok',
+          resolution,
+          diagnostics: resolution.diagnostics || [],
+        };
+  const { withStateRead } = require('./task-state-store.js');
+  const readSnapshot = (initial) => {
+    for (let attempt = 0; attempt < 2 && !stateBusy(); attempt += 1) {
+      const before = (attempt === 0 && initial) || resolveSnapshot();
+      if (stateBusy()) {
+        break;
+      }
+      const snapshot = capture(before);
+      const after = resolveSnapshot();
+      if (!stateBusy() && snapshotFingerprint(before) === snapshotFingerprint(after)) {
+        return snapshot;
+      }
+    }
+    return withStateRead(projectRoot, () => capture(resolveSnapshot()));
+  };
+  try {
+    let initial;
+    let sources;
+    let sourceError;
+    if (mode !== 'breadcrumb') {
+      if (!stateBusy()) {
+        initial = resolveSnapshot();
+        if (stateBusy() || initial.reasonCode === 'INCOMPLETE_TRANSACTION') {
+          initial = undefined;
+        }
+      }
+      initial ||= withStateRead(projectRoot, resolveSnapshot);
+      try {
+        if (initial.kind === 'active') {
+          sources = readTaskContextSources(projectRoot, initial.task);
+        } else if (['none', 'selection-required'].includes(initial.kind)) {
+          sources = readTaskContextSources(projectRoot, null, role);
+        }
+      } catch (error) {
+        sourceError = error;
+      }
+    }
+    let snapshot = readSnapshot(initial);
+    const { resolution } = snapshot;
+    if (resolution.kind === 'active') {
+      const task = resolution.task;
+      if (!resolution.work) {
+        const diagnostics = taskBranchDiagnostics(projectRoot, task);
+        resolution.diagnostics.push(...diagnostics);
+        snapshot.diagnostics.push(...diagnostics);
+      }
+      interactionMode = task.interactionMode || interactionMode;
+      if (mode !== 'breadcrumb' && snapshot.kind !== 'invalid') {
+        if (initial.kind !== 'active' || taskContextSourceKey(initial.task) !== taskContextSourceKey(task)) {
+          return invalidSnapshot(
+            'STATE_CHANGED',
+            'Task or selected sources changed while building the context snapshot'
+          );
+        }
+        if (sourceError) {
+          const code = sourceError.code || 'PROJECT_CONTEXT_INVALID';
+          return {
+            kind: 'invalid',
+            resolution,
+            task,
+            code,
+            message: sourceError.message,
+            diagnostics: [...snapshot.diagnostics, sourceError.diagnostic || code],
+            interactionMode,
+          };
+        }
+        if (!taskContextSourcesUnchanged(projectRoot, sources)) {
+          return invalidSnapshot(
+            'STATE_CHANGED',
+            'Project or linked spec sources changed while building the context snapshot'
+          );
+        }
+        snapshot = collectSnapshot(projectRoot, snapshot, mode, role, sources);
+      }
+    } else if (['none', 'selection-required'].includes(resolution.kind) && mode !== 'breadcrumb') {
+      if (!['none', 'selection-required'].includes(initial.kind)) {
+        return invalidSnapshot('STATE_CHANGED', 'Task selection changed while building the context snapshot');
+      }
+      try {
+        if (sourceError) {
+          throw sourceError;
+        }
+        if (!taskContextSourcesUnchanged(projectRoot, sources)) {
+          return invalidSnapshot('STATE_CHANGED', 'Project sources changed while building the context snapshot');
+        }
+        snapshot.projectContext = sources.projectContext;
+        const limit =
+          mode === 'session'
+            ? SESSION_TASK_CONTEXT_LIMIT
+            : mode === 'agent'
+              ? AGENT_CONTEXT_LIMIT
+              : AUTHORITY_CONTEXT_LIMIT;
+        if (
+          byteLength(renderProjectContext(projectContextEntries(snapshot, role))) +
+            byteLength(renderInteractionPolicy(interactionMode)) >
+          limit
+        ) {
+          throw Object.assign(new Error(`Project reference context exceeds the ${limit}-byte context limit`), {
+            code: 'PROJECT_CONTEXT_TOO_LARGE',
+          });
+        }
+      } catch (error) {
+        Object.assign(snapshot, {
+          kind: 'invalid',
+          projectError: true,
+          code: error.code || 'PROJECT_CONTEXT_INVALID',
+          message: error.message,
+        });
+      }
+    }
+    return { ...snapshot, interactionMode };
+  } catch (error) {
+    return invalidSnapshot(error.code || 'TASK_CONTEXT_INVALID', error.message);
+  }
 }
 
 function escapeXml(value) {
@@ -2031,20 +3037,37 @@ function renderResolution(resolution, tagName) {
   return '';
 }
 
+function workIdentity(work) {
+  return `Work: ${escapeXml(work.id)}@${work.revision}; run=${escapeXml(work.currentRunId)}; execution=${escapeXml(work.runs.at(-1).status)}`;
+}
+
 function renderBreadcrumb(snapshot) {
-  if (!snapshot || snapshot.resolution.kind !== 'active') {
+  if (snapshot.resolution.kind !== 'active') {
     return truncateUtf8(renderResolution(snapshot.resolution, 'ccg-state'), BREADCRUMB_CONTEXT_LIMIT);
   }
-  const task = snapshot.task;
+  const {
+    task,
+    resolution: { work },
+  } = snapshot;
   const lines = [
     `Task: ${escapeXml(task.id)}`,
+    ...(work ? [workIdentity(work)] : []),
+    `Status: ${escapeXml(work?.status || 'in_progress')}`,
+    ...(task.execution && task.execution.status !== 'ready'
+      ? [`Execution request: ${escapeXml(task.execution.status)}`]
+      : []),
     `State: ${escapeXml(snapshot.resolution.stateId)}`,
     `Revision: state=${snapshot.resolution.stateRevision}, ` +
       `binding=${snapshot.resolution.bindingRevision}, task=${task.revision}`,
     `Dir: ${escapeXml(task.dir)}`,
-    'Status: in_progress',
     `Phase: ${escapeXml(task.currentPhase)}`,
+    ...(work?.gate ? [`Work gate: ${escapeXml(work.gate)}`] : []),
+    ...(work?.blockedOn ? [`Work waiting for: ${escapeXml(work.blockedOn)}`] : []),
+    ...(work ? [`Work next: ${escapeXml(work.nextAction)}`] : []),
     ...(task.gate ? [`Gate: ${escapeXml(task.gate)}`] : []),
+    ...(task.interactionMode || snapshot.interactionMode === 'unattended'
+      ? [`Interaction mode: ${snapshot.interactionMode || task.interactionMode}`]
+      : []),
     ...(snapshot.diagnostics || []).map((diagnostic) => `Diagnostic: ${escapeXml(diagnostic)}`),
     `Strategy: ${escapeXml(task.strategy)}`,
     `Title: ${escapeXml(task.title)}`,
@@ -2060,8 +3083,14 @@ function renderBreadcrumb(snapshot) {
   return context + closing;
 }
 
-function readAuthorityReceipt(projectRoot, sessionKey) {
-  const location = validateRuntimePath(projectRoot, `.ccg/context/${sessionKey}.json`, {
+function readAuthorityReceipt(projectRoot, sessionKey, recipient, runId) {
+  const receiptKey = recipient
+    ? deriveSessionKey(
+        sessionKey.startsWith('codex-') ? 'codex' : 'claude',
+        `${sessionKey}\0${recipient}\0${runId || ''}`
+      )
+    : sessionKey;
+  const location = validateRuntimePath(projectRoot, `.ccg/context/${receiptKey}.json`, {
     allowMissing: true,
     kind: 'file',
   });
@@ -2081,32 +3110,191 @@ function readAuthorityReceipt(projectRoot, sessionKey) {
   return { location, previous };
 }
 
-function renderAuthorityUpdate(projectRoot, snapshot, sessionKey, force) {
+function recordStopContinuation(projectRoot, sessionKey, snapshot, works, stopHookActive) {
+  const { location, previous } = readAuthorityReceipt(projectRoot, sessionKey);
+  if (!previous.ok || (previous.exists && previous.data.schemaVersion !== 1)) {
+    throw new Error('AUTHORITY_RECEIPT_INVALID: restore the private session context before continuing');
+  }
+  const receipt = { ...(previous.data || { schemaVersion: 1, context: '' }) };
+  const continuation = receipt.stopContinuation;
+  delete receipt.stopContinuation;
+  if (snapshot.task.execution && snapshot.task.execution.status !== 'ready') {
+    if (continuation !== undefined) {
+      atomicWriteJson(location.path, receipt);
+    }
+    return Boolean(
+      stopHookActive &&
+      snapshot.task.execution.status === 'waiting' &&
+      continuation?.stateId === snapshot.resolution.stateId &&
+      continuation?.taskId === snapshot.task.id
+    );
+  }
+  const readProgress = (relativePath) => {
+    const progress = readTaskDocument(snapshot.task.dir, relativePath, 256 * 1024, false);
+    if (!progress.ok || progress.truncated) {
+      throw new Error(`${progress.code || 'TASK_PROGRESS_TOO_LARGE'}: Cannot read complete progress ${relativePath}`);
+    }
+    return progress.content;
+  };
+  const task = { ...snapshot.task, revision: undefined, updatedAt: undefined, dir: undefined };
+  const checkpoint = createHash('sha256')
+    .update(
+      JSON.stringify([
+        task,
+        snapshot.interactionMode,
+        snapshot.documents,
+        readProgress('progress.md'),
+        works
+          .map((work) => [
+            work.id,
+            work.currentRunId,
+            work.status,
+            work.currentPhase,
+            work.nextAction,
+            work.gate,
+            work.blockedOn,
+            work.runs.at(-1).status,
+            Boolean(work.runs.at(-1).stopConfirmation),
+            work.adoption,
+            work.resultRef,
+            work.artifacts,
+            work.materials,
+            readProgress(`work/${work.id}.md`),
+          ])
+          .sort((left, right) => left[0].localeCompare(right[0])),
+      ])
+    )
+    .digest('hex');
+  if (stopHookActive && (!previous.data?.stopCheckpoint || previous.data.stopCheckpoint === checkpoint)) {
+    if (continuation !== undefined) {
+      atomicWriteJson(location.path, receipt);
+    }
+    return false;
+  }
+  atomicWriteJson(location.path, {
+    ...receipt,
+    stopCheckpoint: checkpoint,
+    stopContinuation: { stateId: snapshot.resolution.stateId, taskId: snapshot.task.id },
+  });
+  return true;
+}
+
+function authorityContext(snapshot) {
+  const { task, resolution, documents } = snapshot;
+  const work = resolution.work;
+  return JSON.stringify([
+    resolution.stateId,
+    resolution.activeTaskId,
+    task.id,
+    task.scope,
+    task.contract || null,
+    task.contractOrigin || null,
+    task.contractChanges || [],
+    task.acceptanceChecks || [],
+    task.inputBaseline || null,
+    task.decisionSync || null,
+    work
+      ? [
+          work.id,
+          work.currentRunId,
+          work.responsibility,
+          work.currentPhase,
+          work.nextAction,
+          work.gate,
+          work.blockedOn,
+          work.consumer || work.ownerSessionKey,
+          work.reportTo,
+        ]
+      : null,
+    documents.requirements,
+    task.gate,
+    task.decisionRequest || null,
+    snapshot.interactionMode || task.interactionMode || null,
+    renderInteractionPolicy(snapshot.interactionMode || task.interactionMode),
+    task.execution || null,
+    snapshot.specs,
+    snapshot.projectContext?.rules || [],
+    task.documentUpdates || [],
+  ]);
+}
+
+// 发送前只查询接收方自己的回执，发起消息不会把尚未送达的正文记为已读
+function recipientHasAuthority(snapshot, { root, sessionKey, recipient }) {
+  const work = snapshot.resolution.work;
+  const run = work?.runs.at(-1);
+  if (
+    !recipient ||
+    snapshot.kind !== 'ok' ||
+    run?.agentId !== recipient ||
+    run.status !== 'running' ||
+    work.status !== 'open'
+  ) {
+    return false;
+  }
+  try {
+    const { previous } = readAuthorityReceipt(root, sessionKey, recipient, run.id);
+    if (previous.ok && (!previous.exists || previous.data?.schemaVersion === 1)) {
+      return previous.exists && previous.data.context === authorityContext(snapshot);
+    }
+    snapshot.diagnostics.push('AUTHORITY_RECEIPT_INVALID');
+  } catch {
+    snapshot.diagnostics.push('AUTHORITY_RECEIPT_UNAVAILABLE');
+  }
+  return false;
+}
+
+function renderAuthorityUpdate(projectRoot, snapshot, sessionKey, force, recipient) {
   const fullContext = () => renderTaskSnapshot(snapshot, 'authority', 'all');
-  if (snapshot.kind !== 'ok' || snapshot.resolution.kind !== 'active' || !isValidSessionKey(sessionKey)) {
+  if (
+    snapshot.kind !== 'ok' ||
+    !['active', 'none'].includes(snapshot.resolution.kind) ||
+    !isValidSessionKey(sessionKey)
+  ) {
     return fullContext();
   }
-  const context = JSON.stringify([
-    snapshot.resolution.stateId,
-    snapshot.resolution.bindingRevision,
-    snapshot.task.id,
-    snapshot.documents.requirements,
-    snapshot.specs,
-  ]);
+  const active = snapshot.resolution.kind === 'active';
+  const context = active ? authorityContext(snapshot) : fullContext();
   try {
-    const { location, previous } = readAuthorityReceipt(projectRoot, sessionKey);
+    const { location, previous } = readAuthorityReceipt(
+      projectRoot,
+      sessionKey,
+      recipient,
+      snapshot.resolution.work?.currentRunId
+    );
     const valid = previous.ok && (!previous.exists || previous.data?.schemaVersion === 1);
     if (!valid) {
       snapshot.diagnostics = [...(snapshot.diagnostics || []), 'AUTHORITY_RECEIPT_INVALID'];
     }
     if (!force && valid && previous.exists && previous.data.context === context) {
-      return renderBreadcrumb(snapshot);
+      return active ? renderBreadcrumb(snapshot) : '';
     }
-    atomicWriteJson(location.path, { schemaVersion: 1, context });
+    if (!active && !ensureLocalCcgExclude(projectRoot).ok) {
+      throw new Error('GIT_EXCLUDE_UPDATE_FAILED');
+    }
+    atomicWriteJson(location.path, { ...(valid ? previous.data : {}), schemaVersion: 1, context });
   } catch {
     snapshot.diagnostics = [...(snapshot.diagnostics || []), 'AUTHORITY_RECEIPT_UNAVAILABLE'];
   }
   return fullContext();
+}
+
+function renderInteractionPolicy(interactionMode) {
+  if (interactionMode !== 'unattended') {
+    return '';
+  }
+  return (
+    'Interaction mode: unattended\n' +
+    'Resolve lookup, verification, reasonable defaults and technical choices autonomously within the authorized scope. ' +
+    'Interpret candidate and next-batch choices in the scope the user assigned; keep broader task authorization ' +
+    'and separately stated limits in effect. Apply a count as a task-wide cap only when the user assigns that scope. ' +
+    'Reconcile older receipts with current genuine user instructions, then continue authorized work after each batch. ' +
+    'Preserve user-set resource, total, retry and stop limits and withdrawals. ' +
+    'Interaction mode grants no action permission. Report user-only input or permission gaps without a modal menu ' +
+    'and continue independent authorized work. For persistent work, record only affected work in blockedOn; ' +
+    'set execution.waiting with reason and resumeCondition only when all authorized work is blocked. ' +
+    'Preserve authorized repairs across analysis stages and separate release approvals; keep executable repairs ready. ' +
+    'Mark the task finished when its requested scope meets acceptance; respect the user-selected native plan mode.'
+  );
 }
 
 function renderTaskHeader(snapshot, mode, role) {
@@ -2115,19 +3303,60 @@ function renderTaskHeader(snapshot, mode, role) {
   const parts = [
     `<${tag}>`,
     `Task: ${escapeXml(task.title)} [${escapeXml(task.id)}]`,
-    'Status: in_progress',
+    `Status: ${escapeXml(snapshot.resolution.work?.status || 'in_progress')}`,
     `Strategy: ${escapeXml(task.strategy)}`,
+    `Scope: ${escapeXml(task.scope)}`,
     `Phase: ${escapeXml(task.currentPhase)}`,
     `Next: ${escapeXml(task.nextAction)}`,
     `Revision: state=${snapshot.resolution.stateRevision}, ` +
       `binding=${snapshot.resolution.bindingRevision}, task=${task.revision}`,
     `Dir: ${escapeXml(task.dir)}`,
   ];
+  if (snapshot.resolution.work) {
+    const work = snapshot.resolution.work;
+    parts.push(
+      workIdentity(work),
+      `Foreground task: ${escapeXml(snapshot.resolution.activeTaskId || 'none')}`,
+      `Responsibility: ${escapeXml(work.responsibility)}`,
+      `Work phase: ${escapeXml(work.currentPhase || 'unrecorded')}`,
+      `Work next: ${escapeXml(work.nextAction)}`,
+      ...(work.gate ? [`Work gate: ${escapeXml(work.gate)}`] : []),
+      ...(work.blockedOn ? [`Work waiting for: ${escapeXml(work.blockedOn)}`] : []),
+      `Result consumer: ${escapeXml(work.consumer || work.ownerSessionKey)}`,
+      ...(work.reportTo ? [`Report route: ${escapeXml(work.reportTo)}`] : []),
+      'Use this source task and run for updates; keep the foreground task binding unchanged. A host turn ending does not confirm that all writes or child processes stopped.'
+    );
+  }
   if (role) {
     parts.push(`Role: ${escapeXml(role)}`);
   }
   if (task.gate) {
     parts.push(`Gate: ${escapeXml(task.gate)}`);
+  }
+  const interactionMode = snapshot.interactionMode || task.interactionMode;
+  if (interactionMode === 'unattended') {
+    parts.push(renderInteractionPolicy(interactionMode));
+  } else if (task.interactionMode) {
+    parts.push(`Interaction mode: ${task.interactionMode}`);
+  }
+  if (task.decisionRequest) {
+    parts.push(`Pending user decision: ${escapeXml(JSON.stringify(task.decisionRequest))}`);
+    if (interactionMode !== 'unattended') {
+      parts.push(
+        'Compare this proposed choice with the full current authorization. Continue covered actions and resources, ' +
+          'including technical candidate or baseline changes and internal batch plans. Ask only for an unresolved ' +
+          'user-controlled boundary; preserve user-set limits and withdrawals.'
+      );
+    }
+  }
+  if (task.execution && task.execution.status !== 'ready') {
+    parts.push(
+      `Execution request: ${escapeXml(task.execution.status)}`,
+      `Waiting for: ${escapeXml(task.execution.reason)}`,
+      `Resume condition: ${escapeXml(task.execution.resumeCondition)}`,
+      'Recheck a waiting blocker against current user instructions and retained authorization; resume executable work ' +
+        'with execution.ready or finish accepted scope. Honor stop-requested until its user-controlled resume condition is satisfied.'
+    );
   }
   parts.push(
     'Instruction priority: system and developer instructions, current user instructions, ' +
@@ -2153,6 +3382,61 @@ function renderSpecBlock(specs) {
   return `<ccg-specs>\n${sections.join('\n\n')}\n</ccg-specs>`;
 }
 
+function renderRequiredTaskContext(snapshot, mode, role) {
+  return [
+    renderTaskHeader(snapshot, mode, role),
+    renderSpecBlock(snapshot.specs),
+    renderTaskContext([
+      ...projectContextEntries(snapshot, role),
+      { heading: 'Task contract', content: snapshot.documents.requirements },
+    ]),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function validateTaskContext(projectRoot, task, requirements, resolution = {}, sources) {
+  if (!task.contract) {
+    return;
+  }
+  if (requirements === undefined) {
+    const source = readTaskDocument(
+      task.dir || path.join(projectRoot, '.ccg', 'tasks', task.id),
+      'requirements.md',
+      REQUIREMENTS_LIMIT,
+      true
+    );
+    if (!source.ok || source.truncated) {
+      throw Object.assign(new Error('Restore complete requirements before updating the delivery context'), {
+        name: 'ProjectContextError',
+        code: source.code || 'TASK_CONTRACT_INVALID',
+        exitCode: 2,
+      });
+    }
+    requirements = source.content;
+  }
+  const { specs, projectContext } = sources || readTaskContextSources(projectRoot, task);
+  const snapshot = {
+    task: { ...task, dir: task.dir || path.join(projectRoot, '.ccg', 'tasks', task.id) },
+    resolution,
+    interactionMode: task.interactionMode || readHookConfig().interactionMode,
+    documents: { requirements },
+    specs,
+    projectContext,
+    acceptance: inspectTaskAcceptance(task, projectInputBasis(requirements, specs, projectContext, task)),
+  };
+  for (const mode of ['session', 'authority', 'agent']) {
+    const limit = mode === 'session' ? SESSION_TASK_CONTEXT_LIMIT : AUTHORITY_CONTEXT_LIMIT;
+    if (byteLength(renderRequiredTaskContext(snapshot, mode, 'all')) > limit) {
+      throw Object.assign(new Error(`Task reference context exceeds the ${limit}-byte context limit`), {
+        name: 'ProjectContextError',
+        code: 'TASK_CONTEXT_TOO_LARGE',
+        exitCode: 2,
+      });
+    }
+  }
+}
+
 function renderTaskContext(entries) {
   if (!Array.isArray(entries) || entries.length === 0) {
     return '';
@@ -2172,10 +3456,108 @@ function renderDiagnostics(diagnostics) {
   );
 }
 
-function renderTaskSnapshot(snapshot, mode, role, maxBytes) {
+function projectContextEntries(snapshot, role) {
+  const entries = (snapshot.projectContext?.rules || [])
+    .filter((rule) => roleMatches(rule.ref.roles, role))
+    .map((rule) => ({
+      heading: `Project rule: ${rule.ref.id || rule.ref.path}${rule.ref.section ? `#${rule.ref.section}` : ''}`,
+      content: `${rule.ref.purpose}\nSource: ${rule.ref.path}\n${rule.content}`,
+    }));
+  if (snapshot.task?.contract) {
+    const task = snapshot.task;
+    entries.push({
+      heading: 'Delivery contract',
+      content:
+        `Objective: ${task.contract.objective}\n` +
+        (JSON.stringify(task.contract) === JSON.stringify(task.contractOrigin)
+          ? ''
+          : `Original objective: ${task.contractOrigin.objective}\nOriginal acceptance: ${JSON.stringify(task.contractOrigin.acceptance)}\n`) +
+        (task.contractChanges.length
+          ? `Latest contract change: ${JSON.stringify(task.contractChanges.at(-1))}\nFull change history: .ccg/tasks/${task.id}/task.json\n`
+          : '') +
+        task.contract.acceptance
+          .map((criterion) => {
+            const current = snapshot.acceptance?.find((item) => item.id === criterion.id);
+            return (
+              `${criterion.id}: ${criterion.expectation}\nTarget: ${criterion.target}` +
+              (current
+                ? `\nInput identity: ${current.inputBaseline || 'unrecorded'}\nInput basis: ${current.inputBasis}; outcome: ${current.outcome}; applicability: ${current.applicability}`
+                : '')
+            );
+          })
+          .join('\n\n') +
+        '\nEvidence references and declared-input matches require semantic review by the executor; they grant no authorization.',
+    });
+  }
+  if (snapshot.task?.decisionSync) {
+    entries.push({
+      heading: 'Saved user answer awaiting synchronization',
+      content:
+        `Read the actual answer at ${snapshot.task.decisionSync.path} and synchronize its effective scope and limits with checkpoint requirements or update-requirements. ` +
+        'Preserve existing authorization and continue independent covered work; retrieve this answer before acting on its changed boundary. Historical receipts remain references to their original scope.',
+    });
+  }
+  if (snapshot.task?.documentUpdates?.length) {
+    entries.push({
+      heading: 'Required document results',
+      content: snapshot.task.documentUpdates
+        .map(
+          (ref) =>
+            `${ref.source || ref.path}#${ref.section} [${ref.mode}]: ${ref.expectation}` +
+            (ref.requiredText.length ? `\nRequired text: ${JSON.stringify(ref.requiredText)}` : '')
+        )
+        .join('\n\n'),
+    });
+  }
+  return entries;
+}
+
+function projectSourceEntries(snapshot) {
+  return (snapshot.projectContext?.sources || []).map((source) => ({
+    key: `project-source:${source.id}`,
+    heading: `Project source: ${source.id}`,
+    content: `${source.purpose}\nRead source: ${source.path}${source.section ? `#${source.section}` : ''}`,
+  }));
+}
+
+function renderProjectContext(entries) {
+  return `<ccg-project-context>\nCurrent host and user instructions take priority; project sources do not grant operation authority.\n${renderTaskContext(entries)}\n</ccg-project-context>`;
+}
+
+function renderStandaloneProject(snapshot, role, limit) {
+  if (snapshot.projectError) {
+    return `<ccg-project-context>\n${escapeXml(snapshot.code)}\n${escapeXml(snapshot.message)}\n</ccg-project-context>`;
+  }
+  const entries = projectContextEntries(snapshot, role);
+  if (byteLength(renderProjectContext(entries)) > limit) {
+    return '<ccg-project-context>PROJECT_CONTEXT_TOO_LARGE: register precise sections before dispatch</ccg-project-context>';
+  }
+  const diagnostics = [...(snapshot.diagnostics || [])];
+  for (const entry of projectSourceEntries(snapshot)) {
+    if (byteLength(renderProjectContext([...entries, entry])) <= limit) {
+      entries.push(entry);
+    } else {
+      diagnostics.push(`CONTEXT_OMITTED:${entry.key}:render-budget`);
+    }
+  }
+  const context = entries.length ? renderProjectContext(entries) : '';
+  const notice = renderDiagnostics(diagnostics);
+  return notice && byteLength(context + '\n' + notice) <= limit ? context + '\n' + notice : context;
+}
+
+function renderTaskSnapshot(snapshot, mode, role, maxBytes, message) {
   const tag = mode === 'session' ? 'active-task' : mode === 'authority' ? 'ccg-authority' : 'ccg-active-task';
   if (!snapshot || snapshot.resolution.kind !== 'active') {
-    return renderResolution(snapshot.resolution, tag);
+    const policy = snapshot?.kind === 'ok' ? renderInteractionPolicy(snapshot.interactionMode) : '';
+    const resolution = snapshot ? renderResolution(snapshot.resolution, tag) : '';
+    const limit = maxBytes || (mode === 'session' ? SESSION_TASK_CONTEXT_LIMIT : AUTHORITY_CONTEXT_LIMIT);
+    return [
+      resolution,
+      policy,
+      snapshot ? renderStandaloneProject(snapshot, role, limit - byteLength(resolution + policy) - 4) : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
   if (snapshot.kind === 'invalid') {
     return `<${tag}>\n${escapeXml(snapshot.code)}\n${escapeXml(snapshot.message)}\n</${tag}>`;
@@ -2189,18 +3571,48 @@ function renderTaskSnapshot(snapshot, mode, role, maxBytes) {
         : mode === 'authority'
           ? AUTHORITY_CONTEXT_LIMIT
           : AGENT_CONTEXT_LIMIT;
-  const header = renderTaskHeader(snapshot, mode, role);
-  const specs = renderSpecBlock(snapshot.specs);
-  const contextEntries = [{ heading: 'Task contract', content: snapshot.documents.requirements }];
-  const mandatoryParts = [header, specs, renderTaskContext(contextEntries)].filter(Boolean);
-  const mandatory = mandatoryParts.join('\n\n');
+  const reuse = message && mode === 'agent' && role === 'all' && recipientHasAuthority(snapshot, message);
+  const header = reuse ? renderBreadcrumb(snapshot) : renderTaskHeader(snapshot, mode, role);
+  const specs = reuse ? '' : renderSpecBlock(snapshot.specs);
+  const contextEntries = reuse
+    ? []
+    : [
+        ...projectContextEntries(snapshot, role),
+        { heading: 'Task contract', content: snapshot.documents.requirements },
+      ];
+  const mandatory = renderRequiredTaskContext(snapshot, mode, role);
   if (byteLength(mandatory) > limit) {
     return `<${tag}>\nTASK_CONTEXT_TOO_LARGE\nTask reference context exceeds ${limit} bytes\n</${tag}>`;
   }
 
   const localDiagnostics = [...(snapshot.diagnostics || [])];
-  const optionalEntries = [];
+  const optionalEntries = mode === 'authority' ? [] : projectSourceEntries(snapshot);
   if (mode !== 'authority') {
+    for (const work of snapshot.workIndex || []) {
+      optionalEntries.push({
+        key: work.path,
+        heading: `Work: ${work.taskId}/${work.workId}`,
+        content:
+          `Run: ${work.runId}; agent: ${work.agentId || 'unknown'}; status: ${work.status}; execution: ${work.execution}\n` +
+          `Next: ${work.nextAction}\nSource: ${work.path}\n` +
+          (work.blockedOn ? `Waiting for: ${work.blockedOn}\n` : '') +
+          (work.resultRef ? `Result: ${work.resultRef}; applicability: ${work.applicability}\n` : ''),
+      });
+    }
+    for (const artifact of snapshot.artifactIndex || []) {
+      optionalEntries.push({
+        key: artifact.path,
+        heading: `Artifact: ${artifact.path}`,
+        content: `${artifact.summary || artifact.kind}; status: ${artifact.status}\nRead source: ${artifact.path}`,
+      });
+    }
+    if (snapshot.knowledgeIndex?.length) {
+      optionalEntries.push({
+        key: 'project-knowledge',
+        heading: 'Project knowledge',
+        content: snapshot.knowledgeIndex.join('\n'),
+      });
+    }
     const documentHeadings = {
       plan: 'Plan',
       progress: 'Progress',
@@ -2246,6 +3658,24 @@ function detectTechStack(projectRoot) {
   ];
   const found = indicators.filter(({ file }) => fs.existsSync(path.join(projectRoot, file))).map(({ stack }) => stack);
   return found.length > 0 ? found.join(' + ') : 'Unknown';
+}
+
+function renderPlanningPolicy(permissionMode) {
+  if (permissionMode !== 'bypassPermissions') {
+    return '';
+  }
+  return [
+    '<ccg-planning-policy>',
+    'Permission mode: bypassPermissions.',
+    'Use CCG planning for authorized work. Reuse approved plans while scope and constraints are unchanged, ' +
+      'then continue implementation and required checks.',
+    'Resolve lookup, verification, reasonable defaults and technical choices autonomously within current authority. ' +
+      'Report user-only input or permission gaps in the current interaction mode and pause only affected actions; ' +
+      'continue independent authorized work and preserve user limits, withdrawals and stop requests. ' +
+      'Native planning remains available when the user selects plan mode; ' +
+      'do not automatically call EnterPlanMode in bypassPermissions.',
+    '</ccg-planning-policy>',
+  ].join('\n');
 }
 
 function outputHook(eventName, additionalContext, extra) {
@@ -2443,11 +3873,7 @@ function hasGitMarker(projectRoot) {
 
 function ensureLocalCcgExclude(projectRoot) {
   try {
-    const insideWorktree = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
-      cwd: projectRoot,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      encoding: 'utf-8',
-    }).trim();
+    const insideWorktree = runGit(projectRoot, ['rev-parse', '--is-inside-work-tree']).trim();
     if (insideWorktree !== 'true') {
       return { ok: false, code: 'GIT_EXCLUDE_UPDATE_FAILED' };
     }
@@ -2458,20 +3884,13 @@ function ensureLocalCcgExclude(projectRoot) {
     return { ok: false, code: 'GIT_EXCLUDE_UPDATE_FAILED' };
   }
   try {
-    execFileSync('git', ['check-ignore', '-q', '.ccg/state.json'], {
-      cwd: projectRoot,
-      stdio: 'ignore',
-    });
+    runGit(projectRoot, ['check-ignore', '-q', '.ccg/state.json'], 'ignore');
     return { ok: true, changed: false };
   } catch {
     // Add a worktree-local exclusion below.
   }
   try {
-    const excludePathRaw = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], {
-      cwd: projectRoot,
-      stdio: 'pipe',
-      encoding: 'utf-8',
-    }).trim();
+    const excludePathRaw = runGit(projectRoot, ['rev-parse', '--git-path', 'info/exclude']).trim();
     const excludePath = path.isAbsolute(excludePathRaw) ? excludePathRaw : path.resolve(projectRoot, excludePathRaw);
     const source = readFileBounded(excludePath, 256 * 1024);
     if (!source.ok && source.code !== 'NOT_FOUND') {
@@ -3004,14 +4423,20 @@ function injectIntoQuotedHeredoc(command, context, options) {
     if (markers.length === 0) {
       return { ok: false, code: 'CONTEXT_NOT_INJECTED', message: 'Parallel task content markers are missing' };
     }
-    injectedBody = body.replace(/^---CONTENT---\r?$/gm, (line) => `${line}\n${context}`);
+    injectedBody = body.replace(/^---CONTENT---\r?$/gm, (line, offset) => {
+      const remaining = body.slice(offset + line.length);
+      const nextTask = remaining.search(/^---TASK---\r?$/m);
+      const taskBody = nextTask < 0 ? remaining : remaining.slice(0, nextTask);
+      const taskContext = options.contextForTask ? options.contextForTask(taskBody) : context;
+      return `${line}\n${taskContext}`;
+    });
   } else {
     injectedBody = `${context}\n\n${body}`;
   }
 
   let delimiter = oldDelimiter;
-  if (new RegExp(`^${escapeRegExp(oldDelimiter)}$`, 'm').test(context)) {
-    delimiter = chooseHeredocDelimiter(command, body, context);
+  if (new RegExp(`^${escapeRegExp(oldDelimiter)}$`, 'm').test(injectedBody)) {
+    delimiter = chooseHeredocDelimiter(command, body, injectedBody);
   }
   const newOpener = `${match[0].slice(0, match[0].indexOf(match[2]))}${match[2]}${delimiter}${match[2]}`;
   const closingLine = `${closings[0].groups.indent}${delimiter}${closings[0].groups.carriageReturn}`;
@@ -3033,6 +4458,7 @@ module.exports = {
   BINDING_SCHEMA_VERSION,
   TASK_SCHEMA_VERSION,
   STATE_FILE_LIMIT,
+  TASK_FILE_LIMIT,
   TRANSACTION_FILE_LIMIT,
   SESSION_CONTEXT_LIMIT,
   SESSION_TASK_CONTEXT_LIMIT,
@@ -3049,12 +4475,22 @@ module.exports = {
   readFileBounded,
   readFileSafe,
   readJsonDetailed,
+  readLocalInstallation,
+  readHookConfig,
+  syncLocalInstallation,
   readPendingTransaction,
+  validateTaskTransaction,
   readState,
   readBinding,
+  readWork,
+  listTaskWorks,
+  sessionWorks,
+  workHoldsClaim,
   listBindings,
   readTask,
   validateCanonicalTask,
+  decisionRequestError,
+  decisionContextError,
   listTasks,
   claimOwnersForTask,
   collectTaskClaims,
@@ -3062,11 +4498,30 @@ module.exports = {
   readStdinBounded,
   readHookInput,
   validateSpecRef,
+  normalizeRelativeProjectPath,
+  resolveProjectFile,
+  extractMarkdownSection,
+  roleMatches,
+  hasGitMarker,
+  projectContextEntries,
+  collectProjectContext,
+  initializeDocumentUpdates,
+  inspectDocumentUpdates,
+  verifyDocumentUpdates,
+  validateTaskContext,
+  acceptanceReferences,
   collectSpecContext,
+  readTaskContextSources,
+  taskContextSourceKey,
+  taskContextSourcesUnchanged,
   readContextJsonl,
+  readTaskDocument,
   buildTaskSnapshot,
   renderResolution,
   renderAuthorityUpdate,
+  recordStopContinuation,
+  renderPlanningPolicy,
+  renderInteractionPolicy,
   renderTaskSnapshot,
   escapeXml,
   truncateUtf8,

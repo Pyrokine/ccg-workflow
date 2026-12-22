@@ -1,4 +1,5 @@
 import fs from 'fs-extra'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +16,7 @@ import {
   expectSuccess,
   finishActive,
   hookOutput,
+  hooksDir,
   resolve,
   runController,
   runHook,
@@ -428,6 +430,117 @@ describe('persistent task state controller', () => {
     )
   })
 
+  it('keeps a new lock exclusive when two stale-lock reclaimers resume out of order', async () => {
+    const root = await createProject()
+    startTask(root, 'reclaimed-task')
+    const lockPath = join(root, '.ccg', 'state.lock')
+    const guardPath = join(root, '.ccg', 'state.guard')
+    const oldNonce = randomUUID()
+    const oldTime = new Date(Date.now() - 31_000)
+    const deadPid = spawnSync(process.execPath, ['-e', '']).pid
+    const owner = { pid: deadPid, nonce: oldNonce, createdAt: oldTime.toISOString() }
+    await fs.writeJson(lockPath, owner)
+    await fs.outputJson(join(guardPath, `${oldNonce}.json`), owner)
+    await fs.utimes(lockPath, oldTime, oldTime)
+    await fs.utimes(guardPath, oldTime, oldTime)
+
+    const script = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const [root, store, role, oldNonce] = process.argv.slice(1);
+      const lockPath = path.join(root, '.ccg', 'state.lock');
+      const oldGuardOwner = path.join(root, '.ccg', 'state.guard', oldNonce + '.json');
+      const wait = Atomics.wait;
+      const buffer = new Int32Array(new SharedArrayBuffer(4));
+      const pause = () => wait(buffer, 0, 0, 5);
+      let clock = Date.now();
+      Date.now = () => clock;
+      Atomics.wait = (...args) => {
+        const result = wait(...args);
+        clock += args[3];
+        return result;
+      };
+      const unlink = fs.unlinkSync;
+      let paused = false;
+      fs.unlinkSync = (file) => {
+        if (role === 'reclaimer' && !paused && (file === lockPath || file === oldGuardOwner)) {
+          paused = true;
+          fs.writeFileSync(path.join(root, 'reclaimer-ready'), 'ready');
+          while (!fs.existsSync(path.join(root, 'resume-reclaimer'))) pause();
+        }
+        return unlink(file);
+      };
+      try {
+        require(store).withStateLock(root, () => {
+          fs.writeFileSync(path.join(root, role + '-entered'), 'entered');
+          if (role === 'holder') {
+            while (!fs.existsSync(path.join(root, 'release-holder'))) pause();
+          }
+        });
+        process.stdout.write(JSON.stringify({ ok: true }));
+      } catch (error) {
+        process.stdout.write(JSON.stringify({ ok: false, code: error.code }));
+      }
+    `
+    const worker = (role: string) => {
+      const child = spawn(
+        process.execPath,
+        ['-e', script, root, join(hooksDir, 'task-state-store.js'), role, oldNonce],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      )
+      const result = new Promise<JsonObject>((resolveWorker, rejectWorker) => {
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (data) => {
+          stdout += data
+        })
+        child.stderr.on('data', (data) => {
+          stderr += data
+        })
+        child.on('error', rejectWorker)
+        child.on('close', (status) => {
+          if (status !== 0 || stderr) {
+            rejectWorker(new Error(`Lock worker failed: ${status}: ${stderr}`))
+            return
+          }
+          try {
+            resolveWorker(JSON.parse(stdout) as JsonObject)
+          } catch (error) {
+            rejectWorker(error)
+          }
+        })
+      })
+      return result
+    }
+    const waitFor = async (name: string) => {
+      const deadline = Date.now() + 5000
+      while (!(await fs.pathExists(join(root, name)))) {
+        if (Date.now() >= deadline) {
+          throw new Error(`Lock worker did not reach ${name}`)
+        }
+        await new Promise((resolveWait) => setTimeout(resolveWait, 5))
+      }
+    }
+    const reclaimer = worker('reclaimer')
+    let holder: ReturnType<typeof worker> | undefined
+    try {
+      await waitFor('reclaimer-ready')
+      holder = worker('holder')
+      await waitFor('holder-entered')
+      await fs.writeFile(join(root, 'resume-reclaimer'), 'resume')
+      expect(await reclaimer).toMatchObject({ ok: false, code: 'LOCK_TIMEOUT' })
+      expect(await fs.pathExists(join(root, 'reclaimer-entered'))).toBe(false)
+      await fs.writeFile(join(root, 'release-holder'), 'release')
+      expect(await holder).toEqual({ ok: true })
+      expect(await fs.pathExists(lockPath)).toBe(false)
+      expect(await fs.pathExists(guardPath)).toBe(false)
+    } finally {
+      await fs.writeFile(join(root, 'resume-reclaimer'), 'resume')
+      await fs.writeFile(join(root, 'release-holder'), 'release')
+      await Promise.allSettled([reclaimer, ...(holder ? [holder] : [])])
+    }
+  })
+
   it('does not remove a stale-looking lock owned by a live process', async () => {
     const root = await createProject()
     startTask(root, 'locked-task')
@@ -445,7 +558,7 @@ describe('persistent task state controller', () => {
       })
     )
     expect(hook.permissionDecision).toBe('deny')
-    expect(hook.permissionDecisionReason).toContain('STATE_LOCKED')
+    expect(hook.permissionDecisionReason).toContain('LOCK_TIMEOUT')
 
     expectFailure(
       runController(root, 'checkpoint', {

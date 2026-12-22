@@ -1,5 +1,5 @@
 import fs from 'fs-extra'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { JsonObject } from './task-state-fixtures'
 import {
@@ -10,6 +10,7 @@ import {
   deriveSessionKey,
   expectFailure,
   expectSuccess,
+  git,
   hookOutput,
   resolve,
   runController,
@@ -94,6 +95,86 @@ describe('explicit task record observations', () => {
     expect(output.additionalContext).not.toContain('Loop:')
     expect(await fs.readFile(turnsPath, 'utf-8')).toBe('{broken')
   })
+})
+
+describe('return-target ownership', () => {
+  it.each([
+    ['completed', 'return-parent'],
+    ['cancelled', 'return-parent'],
+    ['completed', 'return-ancestor'],
+  ])('rejects recovery from a %s child while another session owns %s', async (status, claimedTaskId) => {
+    const root = await createProject()
+    const sessionBKey = deriveSessionKey('claude', 'recovery-owner-session-b')
+    startTask(root, 'return-ancestor')
+    startTask(root, 'return-parent', 'interrupt')
+    startTask(root, 'return-child', 'interrupt')
+    const childPath = join(root, '.ccg', 'tasks', 'return-child', 'task.json')
+    const child = await fs.readJson(childPath)
+    await fs.writeJson(childPath, {
+      ...child,
+      status,
+      revision: child.revision + 1,
+      finishedAt: new Date().toISOString(),
+    })
+    activateSessionTask(root, claimedTaskId, sessionBKey)
+
+    const paths = [
+      join(root, '.ccg', 'state.json'),
+      ...[DEFAULT_SESSION_KEY, sessionBKey].map((key) => join(root, '.ccg', 'sessions', `${key}.json`)),
+      ...['return-ancestor', 'return-parent', 'return-child'].map((id) => join(root, '.ccg', 'tasks', id, 'task.json')),
+    ]
+    const before = await Promise.all(paths.map((path) => fs.readFile(path, 'utf8')))
+    const rejected = expectFailure(
+      runController(root, 'recover', { expected: currentExpected(root, true) }),
+      'TASK_CLAIMED'
+    )
+    expect(rejected.current).toMatchObject({ taskId: 'return-parent', claimed: true })
+    expect(await Promise.all(paths.map((path) => fs.readFile(path, 'utf8')))).toEqual(before)
+    expect(resolve(root)).toMatchObject({ kind: 'recovery-required', activeTaskId: 'return-child' })
+    expect(resolve(root, sessionBKey)).toMatchObject({ kind: 'active', activeTaskId: claimedTaskId })
+    expect(await fs.pathExists(join(root, '.ccg', 'transaction.json'))).toBe(false)
+
+    startTask(root, 'replacement-task', 'replace', {}, sessionBKey)
+    const recovered = expectSuccess(runController(root, 'recover', { expected: currentExpected(root, true) }))
+    expect(recovered).toMatchObject({
+      binding: { activeTaskId: 'return-parent' },
+      resumedTaskId: 'return-parent',
+      recoveredReason: 'ACTIVE_TASK_TERMINAL',
+    })
+    expect(resolve(root)).toMatchObject({ kind: 'active', activeTaskId: 'return-parent' })
+    expect(resolve(root, sessionBKey)).toMatchObject({ kind: 'active', activeTaskId: 'replacement-task' })
+  })
+
+  it.each(['completed', 'cancelled'])(
+    'rejects finish when persisted bindings claim the parent in another session: %s',
+    async (status) => {
+      const root = await createProject()
+      const sessionBKey = deriveSessionKey('claude', 'finish-owner-session-b')
+      startTask(root, 'finish-parent')
+      startTask(root, 'finish-child', 'interrupt')
+      startTask(root, 'owner-task', 'activate', {}, sessionBKey)
+      const expected = currentExpected(root, true)
+      const ownerPath = join(root, '.ccg', 'sessions', `${sessionBKey}.json`)
+      const owner = await fs.readJson(ownerPath)
+      await fs.writeJson(ownerPath, { ...owner, activeTaskId: 'finish-parent', revision: owner.revision + 1 })
+
+      const paths = [
+        join(root, '.ccg', 'state.json'),
+        join(root, '.ccg', 'sessions', `${DEFAULT_SESSION_KEY}.json`),
+        ownerPath,
+        ...['finish-parent', 'finish-child', 'owner-task'].map((id) => join(root, '.ccg', 'tasks', id, 'task.json')),
+        join(root, '.ccg', 'tasks', 'finish-child', 'progress.md'),
+      ]
+      const before = await Promise.all(paths.map((path) => fs.readFile(path, 'utf8')))
+      const rejected = expectFailure(
+        runController(root, 'finish', { expected, status, progress: '# Progress\n\nFinished\n' }),
+        'TASK_CLAIMED'
+      )
+      expect(rejected.current).toMatchObject({ taskId: 'finish-parent', claimed: true })
+      expect(await Promise.all(paths.map((path) => fs.readFile(path, 'utf8')))).toEqual(before)
+      expect(await fs.pathExists(join(root, '.ccg', 'transaction.json'))).toBe(false)
+    }
+  )
 })
 
 describe('session-scoped bindings and safe migrations', () => {
@@ -226,6 +307,17 @@ describe('session-scoped bindings and safe migrations', () => {
     expect(resolve(root, sessionBKey)).toMatchObject({ kind: 'selection-required', activeTaskId: null })
     expect(resolve(root)).toMatchObject({ kind: 'active', activeTaskId: 'replacement-task' })
     expect(parentForB.stateRevision).toBe(resolve(root, sessionCKey).stateRevision)
+  })
+
+  it('reads the branch outside the project PATH entries and suggests the core review command', async () => {
+    const root = await createProject()
+    const branch = git(root, ['symbolic-ref', '--short', 'HEAD'])
+    await fs.writeFile(join(root, process.platform === 'win32' ? 'git.exe' : 'git'), '', { mode: 0o755 })
+    const PATH = ['', '.', root, process.env.PATH].join(delimiter)
+    const output = hookOutput(runHook(root, 'session-start.js', { cwd: root, source: 'startup' }, { PATH }))
+    expect(output.additionalContext).toContain(`Branch: ${branch}`)
+    expect(output.additionalContext).toContain('/ccg:spec-review')
+    expect(output.additionalContext).not.toContain('/ccg:review')
   })
 
   it('exports an opaque session key and never stores the raw Hook session id', async () => {

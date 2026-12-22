@@ -23,11 +23,27 @@ const LEGACY_MANAGED_FILES = new Set([
   'hooks/ccg/task-state.js',
 ])
 
+const LEGACY_MODULAR_MANAGED_FILES = new Set([
+  ...LEGACY_MANAGED_FILES,
+  'hooks/ccg/task-state-core.js',
+  'hooks/ccg/task-state-store.js',
+  'hooks/ccg/task-state-model.js',
+  'hooks/ccg/task-state-lifecycle.js',
+  'hooks/ccg/task-state-artifacts.js',
+  'hooks/ccg/task-state-recovery.js',
+  'hooks/ccg/task-state-backup.js',
+  'hooks/ccg/task-state-manifest.js',
+  'hooks/ccg/task-state-legacy.js',
+  'hooks/ccg/task-state-migration.js',
+  'hooks/ccg/task-state-orphans.js',
+])
+
+const LEGACY_BACKGROUND_MANAGED_FILES = new Set([...LEGACY_MODULAR_MANAGED_FILES, 'hooks/ccg/task-state-work.js'])
+
 function hasCompleteFileSet(seen: Set<string>, expected: Set<string>): boolean {
-  if (seen.size === expected.size) {
-    return true
-  }
-  return seen.size === LEGACY_MANAGED_FILES.size && [...seen].every((file) => LEGACY_MANAGED_FILES.has(file))
+  return [expected, LEGACY_BACKGROUND_MANAGED_FILES, LEGACY_MODULAR_MANAGED_FILES, LEGACY_MANAGED_FILES].some(
+    (layout) => seen.size === layout.size && [...seen].every((file) => layout.has(file))
+  )
 }
 
 export function isCodexSponsorProvider(value: unknown, sponsorId: string): boolean {

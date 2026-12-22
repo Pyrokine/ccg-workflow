@@ -24,7 +24,9 @@ async function runHook(
   const script = injectHookConfig(template, config, installDir)
   expect(script).not.toMatch(/\{\{[A-Z_]+}}/)
   await writeFile(join(hookDir, 'skill-router.js'), script)
-  await copyFile(join(PACKAGE_ROOT, 'templates', 'hooks', 'task-utils.js'), join(hookDir, 'task-utils.js'))
+  for (const file of ['task-utils.js', 'project-context.js']) {
+    await copyFile(join(PACKAGE_ROOT, 'templates', 'hooks', file), join(hookDir, file))
+  }
   await setup?.(installDir)
   const output = execFileSync(process.execPath, [join(hookDir, 'skill-router.js')], {
     input: JSON.stringify({ prompt }),

@@ -37,6 +37,8 @@ const {
   findReturnTarget,
   bumpTask,
   assertStateReadable,
+  assertTaskSources,
+  withTaskSources,
 } = require('./task-state-model.js');
 const path = require('path');
 const {
@@ -51,7 +53,13 @@ const {
   listTasks,
   getGitInfo,
   TASK_SCHEMA_VERSION,
+  listTaskWorks,
+  workHoldsClaim,
+  validateTaskContext,
 } = require('./task-utils.js');
+const { assertWorkMutation, bumpWork, workWrite, inputBasis } = require('./task-state-work.js');
+const { verifyTaskAcceptance } = require('./project-context.js');
+const { readTaskContextSources, initializeDocumentUpdates, verifyDocumentUpdates } = require('./task-utils.js');
 
 function operationStart(projectRoot, sessionKey, request) {
   const expected = requireExpected(request, false);
@@ -61,17 +69,32 @@ function operationStart(projectRoot, sessionKey, request) {
   }
   const taskInput = validateTaskInput(request.task);
   const requirements = validateRequirementsContent(request.requirements, 'requirements');
+  const sources = readTaskContextSources(projectRoot, { ...taskInput, specRefs: [] });
   return withStateLock(projectRoot, () => {
     ensureTaskRuntimeIgnored(projectRoot);
     const { stateResult, bindingResult } = readStartState(projectRoot, sessionKey, expected);
     const activeTask = readStartActiveTask(projectRoot, bindingResult.binding, mode);
     const task = createTask(projectRoot, taskInput, mode, activeTask);
+    assertTaskSources(projectRoot, task, sources);
+    if (task.documentUpdates !== undefined) {
+      task.documentUpdates = initializeDocumentUpdates(projectRoot, task.documentUpdates);
+    }
     const progress =
       validateTextContent(request.progress, 'progress', ARTIFACT_LIMIT, false) ||
       generatedProgress(task, 'Task created');
     const state = makeState(stateResult.state);
     const binding = mode === 'inactive' ? bindingResult.binding : makeBinding(state, bindingResult.binding, task.id);
     const taskDir = path.join(projectRoot, '.ccg', 'tasks', task.id);
+    validateTaskContext(
+      projectRoot,
+      task,
+      requirements,
+      {
+        stateRevision: state.revision,
+        bindingRevision: binding?.revision,
+      },
+      sources
+    );
     const writes = [
       { path: path.join(taskDir, 'requirements.md'), content: requirements },
       { path: path.join(taskDir, 'progress.md'), content: progress },
@@ -133,19 +156,48 @@ function operationTakeover(projectRoot, sessionKey, request) {
 
     const { bindings, claims } = currentClaims(projectRoot, stateResult.state);
     const ownerKeys = claimOwnersForSession(projectRoot, task, claims, sessionKey);
+    const works = assertStateReadable(listTaskWorks(projectRoot, task.id)).works;
+    if (works.some((work) => workHoldsClaim(work) && !work.runs.at(-1).stopConfirmation)) {
+      fail('WORK_STOP_UNCONFIRMED', 'Confirm actual stopped writes before taking over this task');
+    }
     const writes = [];
     for (const ownerKey of ownerKeys) {
       const owner = bindings.find((binding) => binding.sessionKey === ownerKey);
       if (!owner) {
         continue;
       }
-      const released = makeBinding(stateResult.state, owner, null);
+      const preserveIndependent = works.length > 0 || (owner.workClaims || []).length > 0;
+      const released = makeBinding(
+        stateResult.state,
+        owner,
+        preserveIndependent && owner.activeTaskId !== taskId ? owner.activeTaskId : null
+      );
+      released.workClaims = (released.workClaims || []).filter((ref) => ref.taskId !== taskId);
+      released.returnExclusions = [...new Set([...(released.returnExclusions || []), taskId])];
       writes.push({ path: getBindingPath(projectRoot, ownerKey), content: jsonContent(bindingForWrite(released)) });
     }
     const binding =
-      bindingResult.binding.activeTaskId === taskId
+      bindingResult.binding.activeTaskId === taskId && works.length === 0
         ? bindingResult.binding
         : makeBinding(stateResult.state, bindingResult.binding, taskId);
+    if (works.length > 0) {
+      binding.workClaims = [
+        ...(binding.workClaims || []).filter((ref) => ref.taskId !== taskId),
+        ...works.map((work) => ({ taskId: work.taskId, workId: work.id })),
+      ];
+      binding.returnExclusions = (binding.returnExclusions || []).filter((id) => id !== taskId);
+      binding.returnOverrides = {
+        ...(binding.returnOverrides || {}),
+        [taskId]: bindingResult.binding.activeTaskId === taskId ? null : bindingResult.binding.activeTaskId,
+      };
+      for (const currentWork of works) {
+        const work = bumpWork(currentWork);
+        work.ownerSessionKey = sessionKey;
+        work.claimSessionKey = sessionKey;
+        work.handoffRef = request.reference || `takeover:${taskId}@${task.revision}`;
+        writes.push(workWrite(projectRoot, work));
+      }
+    }
     if (binding !== bindingResult.binding) {
       writes.push({ path: getBindingPath(projectRoot, sessionKey), content: jsonContent(bindingForWrite(binding)) });
     }
@@ -174,31 +226,87 @@ function operationFinish(projectRoot, sessionKey, request) {
   if (typeof restorePreviousTask !== 'boolean') {
     fail('INVALID_REQUEST', 'restorePreviousTask must be a boolean');
   }
-  return withStateLock(projectRoot, () => {
-    const { state, binding, task } = assertActiveMutation(projectRoot, sessionKey, request);
+  const readContext = () => {
+    const { state, binding, task } = request.target
+      ? assertWorkMutation(projectRoot, sessionKey, request, true)
+      : assertActiveMutation(projectRoot, sessionKey, request);
+    const works = assertStateReadable(listTaskWorks(projectRoot, task.id)).works;
+    if (works.some(workHoldsClaim)) {
+      fail('WORK_STILL_ACTIVE', 'Finish background work and confirm all writes have stopped before finishing the task');
+    }
+    if (
+      status === 'completed' &&
+      works.some((work) => work.required !== false && (work.status !== 'completed' || work.adoption !== 'accepted'))
+    ) {
+      fail('WORK_RESULT_PENDING', 'Accept all required background results before completing the task');
+    }
+    return { state, binding, task, works };
+  };
+  const selectTask = ({ task, works }) => (status === 'completed' && (works.length || task.contract) ? task : null);
+  return withTaskSources(projectRoot, readContext, selectTask, ({ state, binding, task, works }, sources) => {
+    const basis = sources ? inputBasis(projectRoot, task, sources) : null;
+    if (status === 'completed' && works.length > 0) {
+      if (works.some((work) => work.required !== false && work.resultInputBasis !== basis)) {
+        fail('WORK_RESULT_STALE', 'Recheck required results against the current task contract and linked inputs');
+      }
+    }
     if (task.gate !== null) {
       fail('GATE_OPEN', `Task gate is still open: ${task.gate}`);
     }
     if (task.specEvolution === 'pending') {
       fail('SPEC_EVOLUTION_PENDING', 'Record the spec evolution result before finishing');
     }
-    const returnTask = findReturnTarget(projectRoot, task.returnToTaskId);
-    const resumedTask = restorePreviousTask ? returnTask : null;
+    const changesFocus = binding.activeTaskId === task.id;
+    const returnTaskId = Object.prototype.hasOwnProperty.call(binding.returnOverrides || {}, task.id)
+      ? binding.returnOverrides[task.id]
+      : task.returnToTaskId;
+    const returnTask = changesFocus ? findReturnTarget(projectRoot, returnTaskId, binding.returnExclusions) : null;
+    const resumedTask = changesFocus && restorePreviousTask ? returnTask : null;
     if (resumedTask) {
-      assertTaskAvailableForSession(projectRoot, state, sessionKey, resumedTask.id);
+      assertTaskAvailableForSession(projectRoot, state, sessionKey, resumedTask);
     }
     const now = new Date().toISOString();
-    const nextTask = bumpTask(task, { status, gate: null, finishedAt: now });
-    const nextBinding = makeBinding(state, binding, resumedTask ? resumedTask.id : null);
+    const documentChecks =
+      status === 'completed' ? verifyDocumentUpdates(projectRoot, task, request.documentEvidence) : null;
+    if (status === 'completed' && task.decisionSync) {
+      fail(
+        'USER_DECISION_REQUIRES_SYNC',
+        'Synchronize the saved user answer into the current requirements before completing'
+      );
+    }
+    const acceptanceChecks =
+      status === 'completed' && task.contract
+        ? verifyTaskAcceptance(
+            task,
+            request.acceptanceEvidence,
+            basis,
+            true,
+            require('./task-utils.js').acceptanceReferences(projectRoot, task, basis, works)
+          )
+        : null;
+    const nextTask = bumpTask(task, {
+      status,
+      gate: null,
+      finishedAt: now,
+      ...(acceptanceChecks ? { acceptanceChecks } : {}),
+      ...(documentChecks?.length ? { documentChecks } : {}),
+    });
+    const nextBinding = changesFocus ? makeBinding(state, binding, resumedTask ? resumedTask.id : null) : binding;
     const writes = [];
     if (progress !== null) {
       writes.push({ path: path.join(task.dir, 'progress.md'), content: progress });
     }
-    writes.push(
-      { path: getTaskPath(projectRoot, task.id), content: jsonContent(taskForWrite(nextTask)) },
-      { path: getBindingPath(projectRoot, sessionKey), content: jsonContent(bindingForWrite(nextBinding)) }
-    );
-    runTaskTransaction(projectRoot, 'finish', task.id, writes, { sessionKey });
+    writes.push({ path: getTaskPath(projectRoot, task.id), content: jsonContent(taskForWrite(nextTask)) });
+    if (changesFocus) {
+      writes.push({
+        path: getBindingPath(projectRoot, sessionKey),
+        content: jsonContent(bindingForWrite(nextBinding)),
+      });
+    }
+    runTaskTransaction(projectRoot, 'finish', task.id, writes, {
+      sessionKey,
+      ...(request.target ? { workId: request.target.workId } : {}),
+    });
     return {
       state,
       binding: nextBinding,
@@ -217,11 +325,11 @@ function readStartState(projectRoot, sessionKey, expected) {
   }
   assertExpectedBinding(bindingResult, expected, stateResult.state);
   if (!stateResult.exists) {
-    const existing = listTasks(projectRoot, { allowLegacy: true });
+    const existing = listTasks(projectRoot, { allowLegacy: true, openOnly: true });
     if (!existing.ok) {
       fail(existing.code, existing.message);
     }
-    if (existing.tasks.length > 0 || existing.orphans.length > 0) {
+    if (existing.tasks.length > 0 || existing.orphans.length > 0 || existing.legacyTaskIds.length > 0) {
       fail('TASK_MIGRATION_REQUIRED', 'Existing task directories require explicit migration');
     }
   }
@@ -256,14 +364,25 @@ function createTask(projectRoot, taskInput, mode, activeTask) {
     fail('TASK_EXISTS', `Task already exists: ${taskInput.id}`);
   }
   const now = new Date().toISOString();
-  const git = getGitInfo(projectRoot);
+  const git = getGitInfo(projectRoot, false);
   return {
-    schemaVersion: TASK_SCHEMA_VERSION,
+    schemaVersion:
+      taskInput.contract !== undefined
+        ? 4
+        : taskInput.interactionMode !== undefined
+          ? 3
+          : taskInput.contextRefs !== undefined ||
+              taskInput.documentUpdates !== undefined ||
+              taskInput.decisionRequest !== undefined
+            ? 2
+            : TASK_SCHEMA_VERSION,
     revision: 1,
     ...taskInput,
+    ...(taskInput.decisionRequest ? { decisionContext: { revision: 1, sessionKey: null, callId: null } } : {}),
     status: 'open',
     returnToTaskId: mode === 'interrupt' ? activeTask.id : null,
     specRefs: [],
+    ...(taskInput.contract ? { contractOrigin: taskInput.contract, contractChanges: [] } : {}),
     branchAtCreation: git.branch === 'unknown' || git.branch === 'HEAD' ? null : git.branch,
     headAtCreation: git.commit,
     createdAt: now,

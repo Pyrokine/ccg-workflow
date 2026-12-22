@@ -10,10 +10,14 @@ const {
   findProjectRoot,
   readFileSafe,
   readHookInput,
+  syncLocalInstallation,
+  readHookConfig,
+  renderInteractionPolicy,
   deriveSessionKey,
   buildTaskSnapshot,
   renderTaskSnapshot,
   renderAuthorityUpdate,
+  renderPlanningPolicy,
   detectTechStack,
   getGitInfo,
   outputHook,
@@ -121,14 +125,22 @@ function exportSessionKey(sessionKey) {
 
 function main() {
   const input = readHookInput();
+  syncLocalInstallation();
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const root = findProjectRoot(cwd);
+  const planningPolicy = renderPlanningPolicy(input.permission_mode);
   if (!root) {
+    const context = [planningPolicy, renderInteractionPolicy(readHookConfig().interactionMode)]
+      .filter(Boolean)
+      .join('\n\n');
+    if (context) {
+      outputHook('SessionStart', context);
+    }
     return;
   }
 
   const sessionKey = deriveSessionKey('claude', input.session_id);
-  const supplemental = [];
+  const supplemental = planningPolicy ? ['YOLO: use CCG planning'] : [];
   if (sessionKey) {
     const exported = exportSessionKey(sessionKey);
     if (!exported.ok) {
@@ -158,12 +170,11 @@ Root: ${escapeXml(root)}
   }
 
   supplemental.push(`<commands>
-Key commands: /ccg:go (smart entry), /ccg:commit, /ccg:review
-All /ccg:* commands available. Use /ccg:go for intelligent routing.
+Key commands: /ccg:go (smart entry), /ccg:commit, /ccg:spec-review (explicit GPT/Grok cross-review)
 </commands>`);
 
-  const snapshot = buildTaskSnapshot(root, { mode: 'session', role: 'all', sessionKey });
-  renderAuthorityUpdate(root, snapshot, sessionKey, true);
+  const snapshot = buildTaskSnapshot(root, { mode: 'session', role: 'all', sessionKey, agentId: input.agent_id });
+  renderAuthorityUpdate(root, snapshot, sessionKey, true, input.agent_id);
   const sections = [renderTaskSnapshot(snapshot, 'session', 'all', SESSION_TASK_CONTEXT_LIMIT)];
   for (const section of supplemental) {
     if (Buffer.byteLength(renderSession([...sections, section]), 'utf-8') <= SESSION_CONTEXT_LIMIT) {

@@ -76,9 +76,13 @@ function recoverActivePointer(projectRoot, sessionKey, request, stateResult, bin
   if (!['completed', 'cancelled'].includes(task.status)) {
     fail('RECOVERY_REQUIRED', 'Recovery only advances a pointer left on a terminal task');
   }
-  const returnTask = findReturnTarget(projectRoot, task.returnToTaskId);
+  const currentBinding = bindingResult.binding;
+  const returnTaskId = Object.prototype.hasOwnProperty.call(currentBinding.returnOverrides || {}, task.id)
+    ? currentBinding.returnOverrides[task.id]
+    : task.returnToTaskId;
+  const returnTask = findReturnTarget(projectRoot, returnTaskId, currentBinding.returnExclusions);
   if (returnTask) {
-    assertTaskAvailableForSession(projectRoot, stateResult.state, sessionKey, returnTask.id);
+    assertTaskAvailableForSession(projectRoot, stateResult.state, sessionKey, returnTask);
   }
   const binding = makeBinding(stateResult.state, bindingResult.binding, returnTask ? returnTask.id : null);
   writeBinding(projectRoot, sessionKey, binding);

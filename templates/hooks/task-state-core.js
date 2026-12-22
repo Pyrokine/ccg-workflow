@@ -1,8 +1,21 @@
 'use strict';
 
 const path = require('path');
-const { findProjectRoot, isValidSessionKey, readStdinBounded, isValidTaskId, escapeXml } = require('./task-utils.js');
+const {
+  findProjectRoot,
+  isValidSessionKey,
+  readStdinBounded,
+  isValidTaskId,
+  escapeXml,
+  decisionRequestError,
+} = require('./task-utils.js');
 const fs = require('fs');
+const {
+  normalizeContextRefs,
+  normalizeDocumentUpdates,
+  normalizeTaskContract,
+  normalizeInputBaseline,
+} = require('./project-context.js');
 
 const REQUEST_LIMIT = 1024 * 1024;
 
@@ -39,7 +52,7 @@ function parseArgs(argv) {
     fail('INVALID_REQUEST', 'Missing operation');
   }
   const options = {};
-  const allowed = new Set(['root', 'mode', 'role', 'session-key']);
+  const allowed = new Set(['root', 'mode', 'role', 'session-key', 'task-id', 'work-id', 'run-id', 'agent-id']);
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith('--')) {
@@ -108,6 +121,7 @@ function requireString(object, key, maxBytes) {
       {
         nextAction: '; shorten the next action and keep complete requirements in the contract',
         currentPhase: '; use a short phase label and keep the full description in progress',
+        gate: '; use a short gate identifier and keep the details in nextAction or progress',
       }[key] || '';
     fail('INVALID_REQUEST', `${key} exceeds ${maxBytes} bytes (actual: ${bytes} UTF-8 bytes)${guidance}`);
   }
@@ -218,7 +232,14 @@ function validateTaskInput(input) {
   if (!VALID_SPEC_EVOLUTION.has(specEvolution)) {
     fail('INVALID_REQUEST', 'task.specEvolution is invalid');
   }
+  if (input.interactionMode !== undefined && !['interactive', 'unattended'].includes(input.interactionMode)) {
+    fail('INVALID_REQUEST', 'task.interactionMode must be interactive or unattended');
+  }
   const gate = input.gate === undefined || input.gate === null ? null : requireString(input, 'gate', 256);
+  const decisionError = decisionRequestError(input.decisionRequest, gate);
+  if (decisionError) {
+    fail('INVALID_REQUEST', decisionError);
+  }
   return {
     id,
     title: requireString(input, 'title', 240),
@@ -231,6 +252,16 @@ function validateTaskInput(input) {
     nextAction: requireString(input, 'nextAction', 1024),
     gate,
     specEvolution,
+    ...(input.interactionMode === undefined ? {} : { interactionMode: input.interactionMode }),
+    ...(input.contract === undefined ? {} : { contract: normalizeTaskContract(input.contract) }),
+    ...(input.inputBaseline === undefined
+      ? {}
+      : { inputBaseline: normalizeInputBaseline(input.inputBaseline, normalizeTaskContract(input.contract)) }),
+    ...(input.decisionRequest === undefined ? {} : { decisionRequest: input.decisionRequest }),
+    ...(input.contextRefs === undefined ? {} : { contextRefs: normalizeContextRefs(input.contextRefs) }),
+    ...(input.documentUpdates === undefined
+      ? {}
+      : { documentUpdates: normalizeDocumentUpdates(input.documentUpdates) }),
   };
 }
 

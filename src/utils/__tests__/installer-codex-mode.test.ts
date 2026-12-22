@@ -175,17 +175,34 @@ describe('Codex mode installation', () => {
     expect(await fs.pathExists(join(codexHome, '.ccg', 'backups', backups[0], 'manifest.json'))).toBe(true)
   })
 
-  it.each(['upgrade', 'uninstall'])('accepts the legacy seven-file ownership manifest during %s', async (action) => {
+  it.each([
+    ['seven-file', 'upgrade'],
+    ['seven-file', 'uninstall'],
+    ['modular', 'upgrade'],
+    ['modular', 'uninstall'],
+    ['background', 'upgrade'],
+    ['background', 'uninstall'],
+  ])('accepts the legacy %s ownership manifest during %s', async (layout, action) => {
     await writeUserFiles()
+    const originalRuntimePath = 'agents/ccg-implement.toml'
+    const originalRuntime = 'model = "user-owned"\n'
+    await fs.outputFile(join(codexHome, originalRuntimePath), originalRuntime)
+    await fs.chmod(join(codexHome, originalRuntimePath), 0o640)
     expect((await installCodexMode()).success).toBe(true)
     const manifestPath = join(codexHome, '.ccg', 'codex-mode.json')
     const manifest = (await fs.readJson(manifestPath)) as CodexModeManifest
-    const added = manifest.files.filter((file) => file.relativePath.startsWith('hooks/ccg/task-state-'))
+    const added = manifest.files.filter(
+      (file) =>
+        file.relativePath === 'hooks/ccg/project-context.js' ||
+        (layout === 'seven-file'
+          ? file.relativePath.startsWith('hooks/ccg/task-state-')
+          : layout === 'modular' && file.relativePath === 'hooks/ccg/task-state-work.js')
+    )
     for (const file of added) {
       await fs.remove(join(codexHome, file.relativePath))
     }
     manifest.files = manifest.files.filter((file) => !added.includes(file))
-    expect(manifest.files).toHaveLength(7)
+    expect(manifest.files).toHaveLength(layout === 'seven-file' ? 7 : layout === 'modular' ? 18 : 19)
     await fs.writeJson(manifestPath, manifest)
     const result = action === 'upgrade' ? await installCodexMode() : await uninstallCodexMode()
     expect(result.success).toBe(true)
@@ -193,14 +210,18 @@ describe('Codex mode installation', () => {
       expectCodexController()
       const updated = (await fs.readJson(manifestPath)) as CodexModeManifest
       expect(updated.files).toHaveLength(4 + TASK_STATE_RUNTIME_FILES.length)
-      expect(updated.files.slice(0, 7).map((file) => file.original)).toEqual(
-        manifest.files.map((file) => file.original)
-      )
+      for (const previous of manifest.files) {
+        expect(updated.files.find((file) => file.relativePath === previous.relativePath)?.original).toEqual(
+          previous.original
+        )
+      }
     } else {
       expect(await fs.pathExists(manifestPath)).toBe(false)
       for (const file of manifest.files) {
-        expect(await fs.pathExists(join(codexHome, file.relativePath))).toBe(false)
+        expect(await fs.pathExists(join(codexHome, file.relativePath))).toBe(file.relativePath === originalRuntimePath)
       }
+      expect(await fs.readFile(join(codexHome, originalRuntimePath), 'utf8')).toBe(originalRuntime)
+      expect((await fs.stat(join(codexHome, originalRuntimePath))).mode & 0o777).toBe(0o640)
     }
     expect(await fs.readFile(authPath, 'utf8')).toBe(userAuth)
   })
@@ -211,6 +232,10 @@ describe('Codex mode installation', () => {
     const manifest = (await fs.readJson(join(codexHome, '.ccg', 'codex-mode.json'))) as CodexModeManifest
     const partial = { ...manifest, files: manifest.files.slice(0, -1) }
     expect(() => parseCodexModeManifest(JSON.stringify(partial))).toThrow('does not cover every managed runtime file')
+    const modular = manifest.files.filter((file) => file.relativePath !== 'hooks/ccg/task-state-work.js')
+    expect(() => parseCodexModeManifest(JSON.stringify({ ...manifest, files: modular.slice(0, -1) }))).toThrow(
+      'does not cover every managed runtime file'
+    )
     const mixed = {
       ...manifest,
       files: manifest.files

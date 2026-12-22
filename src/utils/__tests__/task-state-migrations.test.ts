@@ -15,6 +15,73 @@ import {
 } from './task-state-fixtures'
 
 describe('session-scoped bindings and safe migrations', () => {
+  it.each([false, true])(
+    'keeps missing terminal metadata out of open candidates without rewriting it, missing state=%s',
+    async (missingState) => {
+      const root = await createProject()
+      startTask(root, 'historical-task')
+      finishActive(root)
+      const taskPath = join(root, '.ccg/tasks/historical-task/task.json')
+      const task = await fs.readJson(taskPath)
+      for (const field of ['domain', 'createdAt', 'updatedAt', 'finishedAt']) {
+        delete task[field]
+      }
+      await fs.writeJson(taskPath, task)
+      if (missingState) {
+        await fs.remove(join(root, '.ccg/state.json'))
+        await fs.remove(join(root, '.ccg/sessions'))
+      }
+      const before = await fs.readFile(taskPath, 'utf8')
+      const current = resolve(root)
+      expect(current.kind).toBe('none')
+      expect(current.diagnostics).toContain(
+        'TERMINAL_TASK_METADATA_MISSING:historical-task: Task domain is invalid: historical-task'
+      )
+      expect(await fs.readFile(taskPath, 'utf8')).toBe(before)
+      expectFailure(runController(root, 'list'), missingState ? 'TASK_MIGRATION_REQUIRED' : 'TASK_INVALID')
+      startTask(root, 'fresh-after-history')
+      expect(resolve(root)).toMatchObject({ kind: 'active', activeTaskId: 'fresh-after-history' })
+      expect(await fs.readFile(taskPath, 'utf8')).toBe(before)
+    }
+  )
+
+  it.each([
+    ['domain', null, 'TASK_INVALID'],
+    ['createdAt', 'invalid', 'TASK_INVALID'],
+    ['finishedAt', null, 'TASK_INVALID'],
+    ['schemaVersion', 999, 'UNSUPPORTED_TASK_SCHEMA'],
+    ['status', 'unknown', 'TASK_INVALID'],
+    ['interactionMode', 'unattended', 'TASK_INVALID'],
+    ['specRefs', [{ path: '../outside.md', section: 'Rules', purpose: 'Invalid reference' }], 'TASK_INVALID'],
+  ])('preserves strict terminal validation for %s=%j', async (field, value, code) => {
+    const root = await createProject()
+    startTask(root, 'invalid-terminal')
+    finishActive(root)
+    const taskPath = join(root, '.ccg/tasks/invalid-terminal/task.json')
+    const task = await fs.readJson(taskPath)
+    delete task.updatedAt
+    task[field as string] = value
+    await fs.writeJson(taskPath, task)
+    expect(resolve(root)).toMatchObject({ kind: 'invalid', code })
+  })
+
+  it('keeps active tasks and referenced return tasks strict when metadata is missing', async () => {
+    const root = await createProject()
+    startTask(root, 'return-parent')
+    const parentPath = join(root, '.ccg/tasks/return-parent/task.json')
+    const parent = await fs.readJson(parentPath)
+    delete parent.domain
+    await fs.writeJson(parentPath, parent)
+    expect(resolve(root)).toMatchObject({ kind: 'invalid', code: 'TASK_INVALID' })
+    parent.domain = 'test'
+    await fs.writeJson(parentPath, parent)
+    startTask(root, 'active-child', 'interrupt')
+    parent.status = 'completed'
+    delete parent.domain
+    await fs.writeJson(parentPath, parent)
+    expect(resolve(root)).toMatchObject({ kind: 'invalid', code: 'TASK_INVALID' })
+  })
+
   it('migrates state schema v1 without assigning its legacy pointer to a session', async () => {
     const root = await createProject()
     startTask(root, 'legacy-pointer-task')

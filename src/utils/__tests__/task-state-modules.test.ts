@@ -7,7 +7,9 @@ import { cleanupPaths, createProject, DEFAULT_SESSION_KEY, hooksDir, runScript }
 
 const require = createRequire(import.meta.url)
 const controller = require(join(hooksDir, 'task-state.js'))
-const internalModules = TASK_STATE_RUNTIME_FILES.filter((file) => file.startsWith('task-state-'))
+const internalModules = TASK_STATE_RUNTIME_FILES.filter(
+  (file) => file.startsWith('task-state-') || file === 'project-context.js'
+)
 
 describe('task controller module contract', () => {
   it('keeps the public error identity and loads every listed dependency without cycles', async () => {

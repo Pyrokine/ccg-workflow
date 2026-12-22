@@ -5,11 +5,13 @@ const {
   readFileBounded,
   fsyncDirectory,
   readPendingTransaction,
+  validateTaskTransaction,
   atomicWriteJson,
   getBindingPath,
   isValidTaskId,
   atomicWriteFile,
   TRANSACTION_FILE_LIMIT,
+  TASK_FILE_LIMIT,
 } = require('./task-utils.js');
 const { fail, TaskStateError } = require('./task-state-core.js');
 const path = require('path');
@@ -17,13 +19,18 @@ const fs = require('fs');
 const { randomUUID } = require('crypto');
 
 const LOCK_TIMEOUT_MS = 500;
-
+const LIVE_OWNER_TIMEOUT_MS = 2000;
+const GUARD_QUEUE_TIMEOUT_MS = 4000;
 const LOCK_STALE_MS = 30000;
-
 const LOCK_RETRY_MS = 25;
+const heldStateLocks = new Set();
 
-function sleep(milliseconds) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+function waitForLock(lockPath, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    fail('LOCK_TIMEOUT', `Task state is locked: ${lockPath}`, null, 3);
+  }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(remaining, LOCK_RETRY_MS));
 }
 
 function assertRuntimePath(projectRoot, relativePath, options) {
@@ -98,11 +105,128 @@ function removeStaleLock(lockPath) {
   }
 }
 
+function removeGuardOwner(guardPath, nonce) {
+  try {
+    fs.unlinkSync(path.join(guardPath, `${nonce}.json`));
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  try {
+    fs.rmdirSync(guardPath);
+    return true;
+  } catch (error) {
+    if (!error || !['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+function removeStaleGuard(guardPath) {
+  try {
+    const stat = fs.lstatSync(guardPath);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || Date.now() - stat.mtimeMs < LOCK_STALE_MS) {
+      return false;
+    }
+    const entries = fs.readdirSync(guardPath);
+    if (entries.length === 0) {
+      fs.rmdirSync(guardPath);
+      return true;
+    }
+    if (entries.length !== 1 || !/^[a-f0-9-]{36}\.json$/.test(entries[0])) {
+      return false;
+    }
+    const owner = readLockOwner(path.join(guardPath, entries[0]));
+    if (!owner || entries[0] !== `${owner.nonce}.json` || processExists(owner.pid)) {
+      return false;
+    }
+    return removeGuardOwner(guardPath, owner.nonce);
+  } catch (error) {
+    if (!error || !['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) {
+      fail('IO_ERROR', `Cannot reclaim task state guard: ${guardPath}`, null, 3);
+    }
+    return false;
+  }
+}
+
+function acquireStateGuard(projectRoot, ccgDir) {
+  let observedOwner = null;
+  const guardPath = assertRuntimePath(projectRoot, '.ccg/state.guard', {
+    allowMissing: true,
+    kind: 'directory',
+  }).path;
+  const nonce = randomUUID();
+  const stagedPath = path.join(ccgDir, `.state-guard-${nonce}`);
+  fs.mkdirSync(stagedPath, { mode: 0o700 });
+  let published = false;
+  let acquired = false;
+  try {
+    atomicWriteJson(path.join(stagedPath, `${nonce}.json`), {
+      pid: process.pid,
+      nonce,
+      createdAt: new Date().toISOString(),
+    });
+    const start = Date.now();
+    let deadline = start + LOCK_TIMEOUT_MS;
+    for (;;) {
+      try {
+        // Publish an already populated directory so stale cleanup cannot remove a new owner.
+        fs.renameSync(stagedPath, guardPath);
+      } catch (error) {
+        const occupied =
+          error &&
+          (['EEXIST', 'ENOTEMPTY'].includes(error.code) ||
+            (['EPERM', 'EACCES'].includes(error.code) && fs.existsSync(guardPath)));
+        if (!occupied) {
+          fail('IO_ERROR', `Cannot acquire task state guard: ${guardPath}`, null, 3);
+        }
+        if (!removeStaleGuard(guardPath)) {
+          try {
+            const owners = fs.readdirSync(guardPath);
+            if (owners.length === 1 && /^[a-f0-9-]{36}\.json$/.test(owners[0]) && owners[0] !== observedOwner) {
+              const owner = readLockOwner(path.join(guardPath, owners[0]));
+              if (owner && owners[0] === `${owner.nonce}.json` && processExists(owner.pid)) {
+                deadline = Math.min(start + GUARD_QUEUE_TIMEOUT_MS, Date.now() + LIVE_OWNER_TIMEOUT_MS);
+                observedOwner = owners[0];
+              }
+            }
+          } catch (ownerError) {
+            if (ownerError.code !== 'ENOENT') {
+              fail('IO_ERROR', `Cannot inspect task state guard: ${guardPath}`, null, 3);
+            }
+          }
+          waitForLock(guardPath, deadline);
+        }
+        continue;
+      }
+      published = true;
+      fsyncDirectory(ccgDir);
+      acquired = true;
+      return { guardPath, nonce };
+    }
+  } finally {
+    if (!acquired) {
+      removeGuardOwner(published ? guardPath : stagedPath, nonce);
+    }
+  }
+}
+
 function acquireLock(projectRoot) {
   const ccgDir = ensureRuntimeDirectory(projectRoot, '.ccg');
   const lockPath = assertRuntimePath(projectRoot, '.ccg/state.lock', { allowMissing: true, kind: 'file' }).path;
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const guard = acquireStateGuard(projectRoot, ccgDir);
+  try {
+    return acquireStateLock(lockPath, ccgDir, Date.now() + LOCK_TIMEOUT_MS, guard);
+  } catch (error) {
+    removeGuardOwner(guard.guardPath, guard.nonce);
+    throw error;
+  }
+}
+
+function acquireStateLock(lockPath, ccgDir, deadline, guard) {
+  for (;;) {
     const nonce = randomUUID();
     let fd;
     try {
@@ -116,7 +240,7 @@ function acquireLock(projectRoot) {
       fs.closeSync(fd);
       fd = undefined;
       fsyncDirectory(ccgDir);
-      return { lockPath, nonce };
+      return { lockPath, nonce, guard };
     } catch (error) {
       if (fd !== undefined) {
         try {
@@ -129,11 +253,10 @@ function acquireLock(projectRoot) {
         fail('IO_ERROR', `Cannot create task state lock: ${lockPath}`, null, 3);
       }
       if (!removeStaleLock(lockPath)) {
-        sleep(LOCK_RETRY_MS);
+        waitForLock(lockPath, deadline);
       }
     }
   }
-  fail('LOCK_TIMEOUT', `Task state is locked: ${lockPath}`, null, 3);
 }
 
 function releaseLock(lock) {
@@ -143,13 +266,22 @@ function releaseLock(lock) {
       fs.unlinkSync(lock.lockPath);
       fsyncDirectory(path.dirname(lock.lockPath));
     }
-  } catch {
-    // A later operation will surface a lock that could not be released.
+  } finally {
+    removeGuardOwner(lock.guard.guardPath, lock.guard.nonce);
+    fsyncDirectory(path.dirname(lock.lockPath));
   }
+}
+
+function withStateRead(projectRoot, callback) {
+  return heldStateLocks.has(path.resolve(projectRoot))
+    ? callback(true)
+    : withStateLock(projectRoot, () => callback(false), { allowPendingTransaction: true });
 }
 
 function withStateLock(projectRoot, callback, options) {
   const lock = acquireLock(projectRoot);
+  const root = path.resolve(projectRoot);
+  heldStateLocks.add(root);
   try {
     const pending = readPendingTransaction(projectRoot);
     if (!pending.ok) {
@@ -160,6 +292,7 @@ function withStateLock(projectRoot, callback, options) {
     }
     return callback(pending);
   } finally {
+    heldStateLocks.delete(root);
     releaseLock(lock);
   }
 }
@@ -201,6 +334,12 @@ function writeBinding(projectRoot, sessionKey, binding) {
 function taskForWrite(task) {
   const result = { ...task };
   delete result.dir;
+  if (Buffer.byteLength(jsonContent(result), 'utf-8') > TASK_FILE_LIMIT) {
+    fail(
+      'TASK_TOO_LARGE',
+      `Task metadata exceeds ${TASK_FILE_LIMIT} bytes; preserve detailed history as task artifacts`
+    );
+  }
   return result;
 }
 
@@ -264,12 +403,17 @@ function runTaskTransaction(projectRoot, operation, taskId, writes, options) {
     operation,
     taskId,
     ...(options && options.sessionKey ? { sessionKey: options.sessionKey } : {}),
+    ...(options && options.workId ? { workId: options.workId } : {}),
     createdAt: new Date().toISOString(),
     writes: preparedWrites.map(({ path: relativePath, content }) => ({ path: relativePath, content })),
   };
   const serialized = jsonContent(transaction);
   if (Buffer.byteLength(serialized, 'utf-8') > TRANSACTION_FILE_LIMIT) {
     fail('TRANSACTION_TOO_LARGE', `Task transaction exceeds ${TRANSACTION_FILE_LIMIT} bytes`);
+  }
+  const validated = validateTaskTransaction(projectRoot, transaction);
+  if (!validated.ok) {
+    fail(validated.code, validated.message, null, 3);
   }
   const markerPath = assertRuntimePath(projectRoot, '.ccg/transaction.json', {
     allowMissing: true,
@@ -303,6 +447,7 @@ module.exports = {
   assertRuntimePath,
   ensureRuntimeDirectory,
   withStateLock,
+  withStateRead,
   writeState,
   bindingForWrite,
   writeBinding,

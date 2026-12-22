@@ -53,7 +53,9 @@ beforeEach(async () => {
     '---\nname: quality\ndescription: fixture skill\n---\nbody\n'
   )
   await fs.writeFile(join(installDir, 'skills/ccg/domains/architecture/caching.md'), 'LEGACY_CACHE_CONTENT')
-  await fs.copyFile(join(templates, 'hooks/task-utils.js'), join(installDir, 'hooks/ccg/task-utils.js'))
+  for (const file of ['task-utils.js', 'project-context.js']) {
+    await fs.copyFile(join(templates, 'hooks', file), join(installDir, 'hooks', 'ccg', file))
+  }
   const template = await fs.readFile(join(templates, 'hooks/skill-router.js'), 'utf8')
   original =
     injectHookConfig(
