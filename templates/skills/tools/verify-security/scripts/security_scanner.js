@@ -3,7 +3,21 @@
 
 const fs = require('fs');
 const path = require('path');
+const {
+  buildReport,
+  reportBaselines,
+  countBySeverity,
+  parseCliArgs,
+  runCli,
+  collectSourceFiles,
+  sourceExtension,
+  POWERSHELL_EXTENSIONS,
+  BATCH_EXTENSIONS,
+  windowsScriptSource,
+} = require('../../lib/shared.js');
 
+const SECRET_NAME = '(?:password|passwd|pwd|secret|api_key|apikey|token|auth_token)';
+const SECRET_PLACEHOLDER = /example|placeholder|changeme|xxx|your[_-]|TODO|FIXME|<.*>|\*{3,}/i;
 const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 const CPP_EXTENSIONS = ['.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.cu', '.cuh', '.inc'];
 
@@ -48,13 +62,25 @@ const SECURITY_RULES = [
     id: 'HARDCODED_SECRET', category: '敏感信息',
     severity: 'high',
     pattern: new RegExp(
-      String.raw`(?<!\w)(?:password|passwd|pwd|secret|api_key|apikey|token|auth_token)` +
+      String.raw`(?<!\w)${SECRET_NAME}` +
       String.raw`\s*(?:\[\s*\d*\s*\])?\s*(?::\s*&?(?:str|String)\s*)?=\s*["'][^"']{8,}["']`, 'i'),
-    excludePattern: /example|placeholder|changeme|xxx|your[_-]|TODO|FIXME|<.*>|\*{3,}/i,
+    excludePattern: SECRET_PLACEHOLDER,
     extensions: [
       '.py', '.js', '.ts', '.go', '.java', '.php',
-      '.rb', '.rs', '.sh', '.bash', '.pl', '.pm', '.ps1', '.yaml', '.yml', '.json', '.env', ...CPP_EXTENSIONS,
+      '.rb', '.rs', '.sh', '.bash', '.pl', '.pm', '.yaml', '.yml', '.json', '.env',
+      ...POWERSHELL_EXTENSIONS, ...CPP_EXTENSIONS,
     ],
+    message: '可能存在硬编码密钥/密码',
+    recommendation: '使用环境变量或密钥管理服务',
+  },
+  {
+    id: 'HARDCODED_SECRET_BATCH', category: '敏感信息',
+    severity: 'high',
+    pattern: new RegExp(
+      String.raw`^\s*@?set\s+"?\w*${SECRET_NAME}\s*=\s*"?` +
+      String.raw`[^\s"%!&|][^"%!&|\r\n]{6,}[^\s"%!&|]`, 'i'),
+    excludePattern: SECRET_PLACEHOLDER,
+    extensions: BATCH_EXTENSIONS,
     message: '可能存在硬编码密钥/密码',
     recommendation: '使用环境变量或密钥管理服务',
   },
@@ -117,7 +143,7 @@ const SECURITY_RULES = [
     id: 'PATH_TRAVERSAL', category: '路径遍历',
     severity: 'high',
     pattern: new RegExp(
-      '\\b(?:open|read|write|os\\.path\\.join)\\s*\\([^\\n]*' +
+      '\\b(?:open|read|write|os\\.path\\.join)\\s*\\([^\\n]*?' +
       '(?:request|input|argv|args|params|query|form|path_param)\\b', 'i'),
     extensions: ['.py'],
     message: '可能存在路径遍历风险',
@@ -125,8 +151,8 @@ const SECURITY_RULES = [
   },
   {
     id: 'PATHLIB_INPUT_IO', category: '路径遍历', severity: 'high',
-    pattern: new RegExp(String.raw`\bPath\s*\([^\n]*(?:request|input|argv|args|params|query|form|path_param)\b` +
-      String.raw`[^\n]*\)\s*\.(?:open|read_text|read_bytes|write_text|write_bytes|unlink|rmdir)\s*\(`, 'i'),
+    pattern: /\bPath\s*\([^\n]*?(?:request|input|argv|args|params|query|form|path_param)\b/i,
+    pathOperation: /^(?:open|read_text|read_bytes|write_text|write_bytes|unlink|rmdir)$/i,
     extensions: ['.py'],
     message: '来自输入的 Path 被用于文件操作',
     recommendation: '验证并限制文件访问范围',
@@ -242,7 +268,8 @@ const CODE_EXTENSIONS = new Set([
   '.bash',
   '.pl',
   '.pm',
-  '.ps1',
+  ...POWERSHELL_EXTENSIONS,
+  ...BATCH_EXTENSIONS,
   '.yaml',
   '.yml',
   '.json',
@@ -336,11 +363,12 @@ function scanSource(filePath, content, pythonFile) {
   const cpp = CPP_EXTENSIONS.includes(ext);
   const testPattern =
     /(?:^|\/)(?:tests?|__tests__|specs?)(?:\/|$)|(?:^|\/)(?:test|spec)[_.][^/]+$|[._](?:test|spec)\.[^/]+$/i;
+  const text = windowsScriptSource(ext, content) ?? content;
   const views = cpp
     ? cppSource(content)
     : {
-        lines: content.split('\n'),
-        executable: executableLines(content, ext === '.py'),
+        lines: text.split('\n'),
+        executable: executableLines(text, ext === '.py'),
       };
   return {
     ...views,
@@ -359,6 +387,64 @@ function unboundedFormat(format) {
   );
 }
 
+function pythonCallEnd(code, open) {
+  let depth = 1;
+  for (let i = open + 1; i < code.length; i++) {
+    if (code[i] === '(') {
+      depth++;
+    } else if (code[i] === ')' && --depth === 0) {
+      return i;
+    }
+  }
+  return code.length;
+}
+
+function hasPathOperation(code, match, close, operation) {
+  let start = match.index;
+  let offset = close + 1;
+  while (offset < code.length) {
+    const member = /^\s*\.\s*(\w+)\s*(\()?/u.exec(code.slice(offset));
+    if (!member) {
+      // 分组可包含路径拼接，外层函数的参数列表不属于路径表达式
+      const group = /(?<![\w)\]])\(\s*(?:\w+\s*\.\s*)*$/u.exec(code.slice(0, start));
+      if (!group) {
+        return false;
+      }
+      start = group.index;
+      offset = pythonCallEnd(code, start) + 1;
+      continue;
+    }
+    if (member[2] && operation.test(member[1])) {
+      return match.index + match[0].length <= offset;
+    }
+    offset += member[0].length;
+    if (member[2]) {
+      offset = pythonCallEnd(code, offset - 1) + 1;
+    }
+  }
+  return false;
+}
+
+function skipPythonCall(rule, line, code, match) {
+  const prefix = code.slice(0, match.index);
+  if (/^\w+\s*\(/u.test(match[0]) && /\bdef\s+$/u.test(prefix)) {
+    return true;
+  }
+  if (rule.id !== 'PATH_TRAVERSAL' && !rule.pathOperation) {
+    return false;
+  }
+  if (match[0].startsWith('write') && /\.\s*stdin\s*\.\s*$/u.test(prefix)) {
+    return true;
+  }
+  const open = match.index + match[0].indexOf('(');
+  const text = code[open] === '(' ? code : line;
+  const close = pythonCallEnd(text, open);
+  if (rule.pathOperation) {
+    return !hasPathOperation(text, match, close, rule.pathOperation);
+  }
+  return match.index + match[0].length > close;
+}
+
 function matchRule(rule, line, code, source) {
   const { cpp, importsGdb } = source;
   if (ruleLineIgnored(line, cpp)) {
@@ -366,6 +452,13 @@ function matchRule(rule, line, code, source) {
   }
   const input = rule.codeOnly ? code : line;
   let match = rule.pattern.exec(input);
+  while (match && source.ext === '.py' && skipPythonCall(rule, line, code, match)) {
+    const offset = match.index + match[0].indexOf('(') + 1;
+    match = rule.pattern.exec(input.slice(offset));
+    if (match) {
+      match.index += offset;
+    }
+  }
   if (rule.id === 'SQL_INJECTION_DYNAMIC' && importsGdb) {
     while (
       match &&
@@ -427,15 +520,6 @@ function scanFile(filePath, rules, content = fs.readFileSync(filePath, { encodin
   return findings;
 }
 
-const {
-  buildReport,
-  reportBaselines,
-  countBySeverity,
-  parseCliArgs,
-  runCli,
-  collectSourceFiles,
-  sourceExtension,
-} = require('../../lib/shared.js');
 const { compareBaseline } = require('../../lib/git-baseline.js');
 
 function scanDirectory(targets, excludeDirs, base, pythonFile) {

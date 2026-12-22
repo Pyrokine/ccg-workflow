@@ -131,6 +131,60 @@ describe.each(distributions)('%s explicit Python security mode', (distribution) 
     ])
   })
 
+  it('keeps stdin data separate from adjacent and nested Python file operations', () => {
+    const root = fixture()
+    const source = write(
+      root,
+      'BUILD_CONFIG',
+      [
+        'request = json.dumps({"mode": "ping"})',
+        'open("note.txt").close(); worker.stdin.write(request)',
+        'worker.stdin.write(reader.read() + request)',
+        'Path("note.txt").read_text(); worker.stdin.write(request); Path("log.txt").read_text()',
+        'open(normalize(")", args.path)); worker.stdin.write(request)',
+        'worker.stdin.write(reader.read() + open(query.path).read())',
+        'worker.stdin.write(request); Path(normalize(params.name)).read_text()',
+      ].join('\n')
+    )
+    const result = run(distribution, 'security', [source, '--python-file', source], root)
+    expect(result.status).toBe(1)
+    expect(result.output.findings).toEqual([
+      expect.objectContaining({ rule_id: 'PATH_TRAVERSAL', severity: 'high', line_number: 5 }),
+      expect.objectContaining({ rule_id: 'PATH_TRAVERSAL', severity: 'high', line_number: 6 }),
+      expect.objectContaining({ rule_id: 'PATHLIB_INPUT_IO', severity: 'high', line_number: 7 }),
+    ])
+  })
+
+  it('associates Python file operations with the Path that owns them', () => {
+    const root = fixture()
+    const source = write(
+      root,
+      'BUILD_CONFIG',
+      [
+        'worker.stdin.write(Path("prefix").read_text() + request + Path("suffix").read_text())',
+        'worker.stdin.write(str(Path(args.name)) + Path("note").read_text())',
+        'worker.stdin.write(Path("prefix").read_text() + Path(normalize(")", params.name)).read_text())',
+        'worker.stdin.write(Path(query.name).resolve().read_bytes())',
+        'worker.stdin.write(Path("note").read_text()); Path(args.name).parent.joinpath(name()).read_text()',
+        'worker.stdin.write((Path(params.name)).read_text())',
+        'worker.stdin.write((Path(args.path) / "notes.txt").read_text())',
+        'worker.stdin.write((Path("notes") / args.name).read_text())',
+        'worker.stdin.write(Path("notes").joinpath(args.name).read_text())',
+        '((pathlib.Path("notes") / group).joinpath(normalize(params.name))).write_text(request)',
+        'Path("note").write_text(request); worker.stdin.write(Path("other").read_text())',
+        '(Path("notes") / "fixed").write_text(request)',
+        'worker.stdin.write((Path("notes") / "fixed").read_text() + request + Path("suffix").read_text())',
+      ].join('\n')
+    )
+    const result = run(distribution, 'security', [source, '--python-file', source], root)
+    expect(result.status).toBe(1)
+    expect(result.output.findings).toEqual(
+      [3, 4, 5, 6, 7, 8, 9, 10].map((line_number) =>
+        expect.objectContaining({ rule_id: 'PATHLIB_INPUT_IO', severity: 'high', line_number })
+      )
+    )
+  })
+
   it('preserves the GDB exception while detecting actual SQL and command injection', () => {
     const root = fixture()
     const source = write(

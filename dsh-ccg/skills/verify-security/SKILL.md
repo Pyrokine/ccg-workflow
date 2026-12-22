@@ -52,7 +52,9 @@ rename 前的文件名
 Rust 当前检查硬编码凭证、AWS Key、私钥及 `Command::new` 调用命令解释器的模式；Shell 当前检查硬编码凭证、AWS
 Key、私钥及含变量的 `eval`／`sh -c` 类调用，结果只代表这些模式的检查范围
 
-Perl 的 `.pl`／`.pm` 和 PowerShell 的 `.ps1` 检查硬编码凭证、AWS Key 与私钥，语言专有命令和数据流分析仍属未覆盖范围
+Perl 的 `.pl`／`.pm` 和 PowerShell 的 `.ps1`、`.psm1`、`.psd1` 检查硬编码凭证、AWS Key 与私钥，语言专有命令和数据流分析仍属未覆盖范围
+
+批处理文件 `.cmd` 和 `.bat` 检查 AWS Key、私钥和 `set` 赋值中的硬编码凭证；赋值规则跳过注释、`set /p` 提示和单独的变量或参数引用
 
 C／C++ 覆盖 `.c`、`.cc`、`.cpp`、`.cxx`、`.h`、`.hh`、`.hpp`、`.hxx`、`.cu`、`.cuh` 和 `.inc`，检查硬编码凭证、动态 `system`／`popen`
 调用、`gets`
@@ -83,7 +85,9 @@ JSON 的 `supported_file_types`
 `test_fixture`，后两项表示测试路径中的执行代码与字符串样本；`review_required`
 标记需要核实用途，固定隐私标记、合成凭证和故意构造的 XSS 样本按实际用途复核，分类保留原严重度和退出码
 
-构造 `Path` 或比较 `readlink` 目标本身不作为文件访问，来自输入的 `open`、`Path(...).read_text()` 等文件操作继续报告
+Python 路径规则检查 `open` 等调用的参数，以及同一行中用于文件操作的 `Path` 表达式，包含分组、`/` 和 `joinpath` 拼接的路径；单独构造 `Path`、比较 `readlink` 目标或向固定路径调用 `write_text` 写入数据时，路径规则不提示
+
+Python 的 `process.stdin.write(request)` 把 `request` 作为数据写入子进程的标准输入，路径规则按调用区分参数，继续检查写入前后和参数内的文件操作，其他规则照常检查
 
 Python 源码直接 `import gdb` 后，`gdb.execute` 按 GDB 调试接口处理；SQL 注入规则继续检查同一文件及同一行中的其他动态 SQL
 调用，其他安全规则照常检查

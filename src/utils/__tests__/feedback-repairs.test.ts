@@ -26,6 +26,38 @@ describe.each(distributions)('%s confirmed feedback repairs', (distribution) => 
     }
   )
 
+  it('treats Python stdin writes as pipe data, not file paths', () => {
+    const directory = fixture()
+    const source = write(directory, 'tests/send.py', 'process.stdin.write(request)\nchild . stdin . write (request)\n')
+    const result = run(distribution, 'security', [source], directory)
+    expect(result.status).toBe(0)
+    expect(result.output).toMatchObject({ complete: true, files_scanned: 1, passed: true, findings: [] })
+  })
+
+  it('keeps file access and other diagnostics beside Python stdin writes', () => {
+    const directory = fixture()
+    const source = write(
+      directory,
+      'send.py',
+      [
+        'process.stdin.write(request); open(args.path)',
+        'process.stdin.write(read(request.path))',
+        'write(input.path)',
+        'file.write(request)',
+        'process.other_stdin.write(request)',
+        'process.stdin.write(request); breakpoint()',
+      ].join('\n')
+    )
+    const result = run(distribution, 'security', [source], directory)
+    expect(result.status).toBe(1)
+    expect(result.output.findings).toEqual([
+      ...[1, 2, 3, 4, 5].map((line_number) =>
+        expect.objectContaining({ rule_id: 'PATH_TRAVERSAL', severity: 'high', line_number })
+      ),
+      expect.objectContaining({ rule_id: 'DEBUG_BREAKPOINT', line_number: 6 }),
+    ])
+  })
+
   it.each(['working', 'staged', 'committed'])('relates explicitly selected API docs to changed code in %s', (mode) => {
     const directory = repository()
     const doc = 'docs/management-api-v0.md'

@@ -376,6 +376,36 @@ baseline.compareBaseline = (files, issues, analyze, ...args) => original(files, 
       expect(result.output.uncovered?.map((entry) => entry.path).sort()).toEqual(files.sort())
     })
 
+    it('redacts Windows script assignments and skips comments, prompts and variable references', () => {
+      const root = fixture()
+      const value = 'synthetic-value-12345'
+      const assignment = `$password = ${JSON.stringify(value)}`
+      const module = write(root, 'deploy.PSM1', `<#\n${assignment}\n#> ${assignment}\n`)
+      const data = write(root, 'data.psd1', `@{ Token = ${JSON.stringify(value)} }\n`)
+      const bat = write(root, 'run.bat', `rem set password=${value}\r\nset DB_PASSWORD=${value}\r\nset TOKEN=%1\r\n`)
+      const cmd = write(
+        root,
+        'deploy.CMD',
+        `:: set secret=${value}\n@SET "API_KEY=${value}"\nset TOKEN=%OTHER_VAR%\n` +
+          'set secret=!OTHER_VAR!\nset /p PASSWORD=Enter a value:\n'
+      )
+      const result = run(distribution, 'security', [root], root)
+      expect(result.status).toBe(1)
+      expect(result.output).toMatchObject({ complete: true, passed: false, files_scanned: 4 })
+      expect(result.output.findings).toHaveLength(4)
+      for (const [file, line, rule] of [
+        [module, 3, 'HARDCODED_SECRET'],
+        [data, 1, 'HARDCODED_SECRET'],
+        [bat, 2, 'HARDCODED_SECRET_BATCH'],
+        [cmd, 2, 'HARDCODED_SECRET_BATCH'],
+      ]) {
+        expect(result.output.findings).toContainEqual(
+          expect.objectContaining({ file_path: file, line_number: line, rule_id: rule, line_content: '[redacted]' })
+        )
+      }
+      expect(result.stdout + result.stderr).not.toContain(value)
+    })
+
     it('recognizes PowerShell input and reports its actual syntax analyzer coverage', { timeout: 60_000 }, () => {
       const root = fixture()
       const source = write(root, 'source.ps1', 'exit 97\n')
@@ -547,6 +577,37 @@ baseline.compareBaseline = (files, issues, analyze, ...args) => original(files, 
       const result = run(distribution, 'security', [source], root)
       expect(result.output.findings).toHaveLength(1)
       expect(result.output.findings?.[0]).toMatchObject({ rule_id: 'DEBUG_CODE', line_number: 1 })
+    })
+
+    it('distinguishes Python callback declarations from file access in bodies and defaults', () => {
+      const root = fixture()
+      const source = write(
+        root,
+        'callbacks.py',
+        'def read(self, args):\n    return args\n' +
+          'async def write(args):\n    return args\n' +
+          'def open(request):\n    return request\n' +
+          'def read(args): return open(args.path)\n' +
+          'def write(args=open(request.path)): return args\n' +
+          'def breakpoint():\n    pass\n' +
+          'def md5(value):\n    return value\n'
+      )
+      const result = run(distribution, 'security', [source], root)
+      expect(result.status).toBe(1)
+      expect(result.output).toMatchObject({ complete: true, passed: false })
+      expect(result.output.findings).toEqual([
+        expect.objectContaining({ rule_id: 'PATH_TRAVERSAL', line_number: 7 }),
+        expect.objectContaining({ rule_id: 'PATH_TRAVERSAL', line_number: 8 }),
+      ])
+    })
+
+    it('keeps non-call findings in an incomplete Python declaration', () => {
+      const root = fixture()
+      const source = write(root, 'partial.py', 'def token = "synthetic_incomplete_credential"\n')
+      const result = run(distribution, 'security', [source], root)
+      expect(result.status).toBe(1)
+      expect(result.output).toMatchObject({ complete: true, passed: false })
+      expect(result.output.findings).toEqual([expect.objectContaining({ rule_id: 'HARDCODED_SECRET', line_number: 1 })])
     })
 
     it('keeps Python breakpoint calls without reporting quoted examples', () => {
