@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Report } from './quality-gates-fixtures'
 import {
@@ -16,8 +16,41 @@ import {
   write,
 } from './quality-gates-fixtures'
 
+function interceptGit(root: string, action: string): string {
+  return write(
+    root,
+    'intercept-git.cjs',
+    `const cp = require('node:child_process');
+const path = require('node:path');
+const original = cp.execFileSync;
+cp.execFileSync = function(file, args, options) {
+  if (path.isAbsolute(file) && path.parse(file).name === 'git') {
+    ${action}
+  }
+  return original.call(this, file, args, options);
+};\n`
+  )
+}
+
 describe.each(distributions)('%s quality gates', (distribution) => {
   describe('change analysis', () => {
+    it('reports incomplete coverage when Git is available only in the working directory', () => {
+      const root = realpathSync(fixture())
+      chmodSync(write(root, process.platform === 'win32' ? 'git.exe' : 'git', ''), 0o755)
+      const script = join(packageRoot, distribution, scripts.change)
+      const result = spawnSync(process.execPath, [script, root, '--json'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: ['', '.', root].join(delimiter) },
+      })
+      expect(result.status, result.stderr).toBe(2)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        complete: false,
+        passed: false,
+        error: 'Git executable not found in absolute PATH directories',
+      })
+    })
+
     it('allows genuine empty working and staged changes', () => {
       const root = repository()
       for (const mode of ['working', 'staged']) {
@@ -45,7 +78,7 @@ describe.each(distributions)('%s quality gates', (distribution) => {
       expect(multiple.output.changes?.map((change) => change.path).sort()).toEqual(['other/clean.ts', 'src/clean.ts'])
     })
 
-    it.each(['inc', 'cu', 'cuh', 'pl', 'pm'])('classifies changed %s fragments as code', (ext) => {
+    it.each(['inc', 'cu', 'cuh', 'pl', 'pm', 'sh', 'bash'])('classifies changed %s fragments as code', (ext) => {
       const root = repository()
       const source = write(root, `src/fragment.${ext}`, 'REGISTER_ITEM(value)\n')
       const result = run(distribution, 'change', [source], root)
@@ -175,6 +208,47 @@ describe.each(distributions)('%s quality gates', (distribution) => {
       expect(result.output.changes).toEqual([
         expect.objectContaining({ path: 'src/clean.ts', type: 'deleted', additions: 0, deletions: 1 }),
       ])
+    })
+
+    it.each(['working', 'staged', 'committed'])('matches explicit docs to one implementation path in %s', (mode) => {
+      const root = repository()
+      const doc = 'module/docs/export-csv-report-v2.md'
+      const unchanged = 'module/docs/export-csv-v1.md'
+      const deleted = 'module/docs/report_export_csv.rst'
+      for (const file of ['module/README.md', doc, unchanged, deleted]) {
+        write(root, file, 'Initial\n')
+      }
+      git(root, 'add', '.')
+      git(root, 'commit', '-qm', 'test: document reports')
+      const source = write(root, 'module/src/report/export_csv.ts', 'exportRows()\n'.repeat(60))
+      const notes = write(root, 'module/src/notes.ts')
+      const partial = write(root, 'module/docs/export-report.md', 'Partial name\n')
+      const split = write(root, 'module/docs/report-notes.md', 'Separate paths\n')
+      const other = write(root, 'other/docs/export-csv-report-v2.md', 'Other module\n')
+      write(root, doc, 'Updated\n')
+      rmSync(join(root, deleted))
+      if (mode !== 'working') {
+        git(root, 'add', '.')
+        if (mode === 'committed') {
+          git(root, 'commit', '-qm', 'test: update reports')
+        }
+        rmSync(join(root, doc))
+      }
+      const args = [source, notes, partial, split, other, unchanged, deleted, '--mode', mode]
+      const control = run(distribution, 'change', args, root)
+      expect(control.status).toBe(0)
+      expect(control.output.doc_sync).toEqual({
+        'module/README.md': { exists: true, updated: false },
+        [unchanged]: { exists: true, updated: false },
+      })
+      expect(control.output.issues).toContainEqual(
+        expect.objectContaining({ severity: 'warning', message: expect.stringContaining('相关文档未更新') })
+      )
+      const result = run(distribution, 'change', [doc, ...args], root)
+      expect(result.status).toBe(0)
+      expect(result.output.doc_sync).toEqual({ ...control.output.doc_sync, [doc]: { exists: true, updated: true } })
+      expect(result.output).toMatchObject({ doc_sync_status: { [doc]: true, [unchanged]: false } })
+      expect(result.output.issues?.some((issue) => issue.message.includes('相关文档未更新'))).toBe(false)
     })
 
     it('uses explicit historical refs for source, linked documents and Rust inline tests', () => {
@@ -370,16 +444,9 @@ describe.each(distributions)('%s quality gates', (distribution) => {
       const root = fixture()
       const source = write(root, 'source.ts')
       const outside = fixture()
-      const preload = write(
+      const preload = interceptGit(
         root,
-        'repository-boundary.cjs',
-        `
-const cp = require('node:child_process');
-const original = cp.execFileSync;
-cp.execFileSync = function(file, args, options) {
-  if (file === 'git' && args.includes('--show-toplevel')) return ${JSON.stringify(outside + '\n')};
-  return original.call(this, file, args, options);
-};\n`
+        `if (args.includes('--show-toplevel')) return ${JSON.stringify(outside + '\n')};`
       )
       const result = run(distribution, 'change', [source], root, preload)
       expect(result.status).toBe(2)
@@ -419,18 +486,11 @@ cp.execFileSync = function(file, args, options) {
       const preload =
         failure === 'read'
           ? deny(second, 'readFileSync', denied)
-          : write(
+          : interceptGit(
               second,
-              'git-denial.cjs',
-              `
-const cp = require('node:child_process');
-const original = cp.execFileSync;
-cp.execFileSync = function(file, args, options) {
-  if (file === 'git' && options.cwd === ${JSON.stringify(second)} && args.includes('status')) {
-    throw new Error('Injected Git denial');
-  }
-  return original.call(this, file, args, options);
-};\n`
+              `if (options.cwd === ${JSON.stringify(second)} && args.includes('status')) {
+      throw new Error('Injected Git denial');
+    }`
             )
       const error = failure === 'read' ? 'Injected read denial' : 'Injected Git denial'
       for (const targets of [
@@ -605,6 +665,25 @@ cp.execFileSync = function(file, args, options) {
       expect(result.status).toBe(gate === 'security' ? 1 : 0)
     })
 
+    it.each([false, true])('reserves baseline matches for unchanged duplicate positions (renamed=%s)', (renamed) => {
+      const root = repository()
+      const content = '// retained start\n' + bad + '// retained middle\n' + bad + '// retained end\n'
+      write(root, 'src/clean.ts', content)
+      git(root, 'add', '.')
+      git(root, 'commit', '-qm', 'test: duplicate position baseline')
+      if (renamed) {
+        git(root, 'mv', 'src/clean.ts', 'src/renamed.ts')
+      }
+      const source = write(root, renamed ? 'src/renamed.ts' : 'src/clean.ts', bad + '// added before\n' + content)
+      const result = run(distribution, gate, [source], root)
+      expect(result.output.origin_counts).toEqual({ existing: 2, new: 1, unclassified: 0 })
+      expect(findings(result.output)).toEqual([
+        expect.objectContaining({ line_number: 1, origin: 'new' }),
+        expect.objectContaining({ line_number: 4, origin: 'existing' }),
+        expect.objectContaining({ line_number: 6, origin: 'existing' }),
+      ])
+    })
+
     it('keeps existing fixture findings when adjacent lines change', () => {
       const root = repository()
       const source = write(root, 'tests/fixture.test.ts', '// Previous setup\n' + bad + '// Previous assertions\n')
@@ -693,17 +772,7 @@ cp.execFileSync = function(file, args, options) {
       git(root, 'commit', '-qm', 'test: redact baseline')
       const result = run(distribution, gate, [source], root)
       expect(result.stdout + result.stderr).not.toContain(secret)
-      const preload = write(
-        root,
-        'git-failure.cjs',
-        `
-const cp = require('node:child_process');
-const exec = cp.execFileSync;
-cp.execFileSync = function(file, args, options) {
-  if (file === 'git' && args.includes('cat-file')) throw new Error(${JSON.stringify(secret)});
-  return exec.call(this, file, args, options);
-};\n`
-      )
+      const preload = interceptGit(root, `if (args.includes('cat-file')) throw new Error(${JSON.stringify(secret)});`)
       const failed = run(distribution, gate, [source, '--base', 'HEAD'], root, preload)
       expect(failed.status).toBe(2)
       expect(failed.stdout + failed.stderr).not.toContain(secret)

@@ -8,6 +8,55 @@ import { deny, distributions, fixture, lintProject, packageRoot, run, scripts, w
 
 describe.each(distributions)('%s quality gates', (distribution) => {
   describe('language mode integration', () => {
+    it('关闭文本行长后保留类型、语义、AST 阈值和项目行长规则', () => {
+      const root = lintProject()
+      for (const name of ['typescript', 'typescript-eslint']) {
+        symlinkSync(join(packageRoot, 'node_modules', name), join(root, 'node_modules', name), 'junction')
+      }
+      write(
+        root,
+        'eslint.config.cjs',
+        'const ts = require("typescript-eslint"); module.exports=[{files:["**/*.ts"],' +
+          'languageOptions:{parser:ts.parser},rules:{"no-debugger":"error","max-len":["error",120]}}];\n'
+      )
+      write(root, 'tsconfig.json', '{"compilerOptions":{"strict":true,"types":[]},"include":["*.ts"]}')
+      const source = write(
+        root,
+        'source.ts',
+        `export const url = 'https://example.com/${'segment/'.repeat(25)}';\n` +
+          'export const value: number = "synthetic_typecheck_value";\n' +
+          'export function work(a:number,b:number,c:number,d:number,e:number,f:number) {\n' +
+          '  if (a) { debugger; }\n'.repeat(11) +
+          '  a += b;\n'.repeat(55) +
+          '}\n'
+      )
+      const defaults = run(distribution, 'quality', [source, '--language-checks'], root)
+      const selected = run(distribution, 'quality', [source, '--language-checks', '--skip-line-length'], root)
+      expect(defaults.status).toBe(1)
+      expect(defaults.output.issues).toContainEqual(expect.objectContaining({ rule_id: 'LINE_LENGTH' }))
+      expect(selected.status).toBe(1)
+      expect(selected.output).toMatchObject({
+        complete: true,
+        passed: false,
+        analysis_mode: 'language',
+        files_scanned: 1,
+        disabled_rules: ['LINE_LENGTH'],
+        uncovered: [],
+        scan_errors: [],
+      })
+      expect(selected.output.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tool: 'eslint', status: 'failed', files: [source] }),
+          expect.objectContaining({ tool: 'typescript', status: 'failed', files: [source] }),
+        ])
+      )
+      for (const rule of ['TS2322', 'no-debugger', 'complexity', 'max-lines-per-function', 'max-params', 'max-len']) {
+        expect(selected.output.issues).toContainEqual(expect.objectContaining({ rule_id: rule }))
+      }
+      expect(selected.output.issues).toEqual(defaults.output.issues?.filter((issue) => issue.rule_id !== 'LINE_LENGTH'))
+      expect(selected.stdout + selected.stderr).not.toContain('synthetic_typecheck_value')
+    }, 20000)
+
     it('keeps the text-only contract and maps actual lint errors to exit 1', () => {
       const root = lintProject()
       const source = write(root, 'source.js', 'debugger;\n')
@@ -92,6 +141,124 @@ describe.each(distributions)('%s quality gates', (distribution) => {
       expect(JSON.parse(readFileSync(capture, 'utf8'))).toEqual(['-p', external, '--quiet', source])
     })
 
+    it.each([false, true])(
+      'passes explicit clang-tidy checks and configuration without enabling defaults, equals=%s',
+      (equals) => {
+        const root = fixture()
+        const source = write(root, 'source.cpp', 'int value = 1;\n')
+        const database = write(
+          root,
+          'compile_commands.json',
+          JSON.stringify([{ directory: root, file: source, command: 'c++ -c' }])
+        )
+        const config = write(fixture(), 'custom-clang.yaml', 'Checks: "-*"\n')
+        const checks = '-*,clang-analyzer-*,bugprone-*'
+        const capture = join(root, '.ccg/clang-args.json')
+        write(root, '.ccg/placeholder', '')
+        fakeExecutable(
+          root,
+          'clang-tidy',
+          `
+        const fs = require('node:fs');
+        fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)));
+        if (!process.argv.includes(${JSON.stringify('--checks=' + checks)})) {
+          console.error('no checks enabled'); process.exit(1);
+        }
+      `
+        )
+        const args = equals
+          ? ['--clang-tidy-checks=' + checks, '--clang-tidy-config=' + config]
+          : ['--clang-tidy-checks', checks, '--clang-tidy-config', config]
+        const result = run(
+          distribution,
+          'quality',
+          [source, '--language-checks', ...args, '--evidence', join(root, '.ccg/evidence.json')],
+          root
+        )
+        expect(result.status, result.stdout).toBe(0)
+        expect(JSON.parse(readFileSync(capture, 'utf8'))).toEqual([
+          '-p',
+          root,
+          '--quiet',
+          '--config-file=' + config,
+          '--checks=' + checks,
+          source,
+        ])
+        expect(result.output.checks).toContainEqual(expect.objectContaining({ tool: 'clang-tidy', status: 'passed' }))
+        expect(readFileSync(config, 'utf8')).toBe('Checks: "-*"\n')
+        expect(readFileSync(database, 'utf8')).toContain('c++ -c')
+      }
+    )
+
+    it.each([
+      ['--clang-tidy-checks'],
+      ['--clang-tidy-checks='],
+      ['--clang-tidy-checks', '*', '--clang-tidy-checks', 'bugprone-*'],
+      ['--clang-tidy-checks', '*,--fix'],
+      ['--clang-tidy-config'],
+      ['--clang-tidy-config', 'missing.yaml'],
+      ['--clang-tidy-config', '.'],
+      ['--clang-tidy-config', '.', '--clang-tidy-config', '.'],
+    ])('rejects invalid clang-tidy options %j', (...args) => {
+      const root = fixture()
+      const source = write(root, 'source.cpp', 'int value = 1;\n')
+      write(root, 'compile_commands.json', JSON.stringify([{ directory: root, file: source, command: 'c++ -c' }]))
+      fakeExecutable(root, 'clang-tidy', 'throw new Error("unexpected invocation");')
+      expect(run(distribution, 'quality', [source, '--language-checks', ...args], root).status).toBe(2)
+    })
+
+    it.each(['--clang-tidy-checks=*', '--clang-tidy-config=.'])('requires language checks for %s', (arg) => {
+      const root = fixture()
+      const source = write(root, 'source.cpp', 'int value = 1;\n')
+      const result = run(distribution, 'quality', [source, arg], root)
+      expect(result.status).toBe(2)
+      expect(result.output.error).toContain('require --language-checks')
+    })
+
+    it.each(['clean', 'warning', 'error', 'warnings-as-errors', 'failed', 'no-checks', 'unknown'])(
+      'separates clang-tidy progress from %s diagnostics',
+      (kind) => {
+        const root = fixture()
+        const source = write(root, 'source file.cpp', 'int value = 1;\n')
+        write(root, 'compile_commands.json', JSON.stringify([{ directory: root, file: source, command: 'c++ -c' }]))
+        const diagnostic = ['warning', 'error', 'warnings-as-errors'].includes(kind)
+          ? `${source}:1:1: ${kind === 'error' ? 'error' : 'warning'}: synthetic_clang_diagnostic ` +
+            `[fixture-check${kind === 'warnings-as-errors' ? ',-warnings-as-errors' : ''}]\n`
+          : kind === 'no-checks'
+            ? 'no checks enabled\n'
+            : kind === 'unknown'
+              ? 'unexpected diagnostic output\n'
+              : ''
+        fakeExecutable(
+          root,
+          'clang-tidy',
+          `process.stderr.write(${JSON.stringify(`[1/4] Processing file ${source}.\n[4/4] Processing file ${source}.\n`)});
+          process.stdout.write(${JSON.stringify(diagnostic)});
+          process.exit(${['error', 'warnings-as-errors', 'failed', 'no-checks'].includes(kind) ? 1 : 0});`
+        )
+        const result = run(distribution, 'quality', [source, '--language-checks'], root)
+        const incomplete = ['failed', 'no-checks', 'unknown'].includes(kind)
+        const failed = ['error', 'warnings-as-errors'].includes(kind)
+        expect(result.status).toBe(incomplete ? 2 : failed ? 1 : 0)
+        expect(result.output).toMatchObject({ complete: !incomplete, passed: !incomplete && !failed })
+        expect(result.output.checks).toContainEqual(
+          expect.objectContaining({
+            tool: 'clang-tidy',
+            status: incomplete ? 'unavailable' : failed ? 'failed' : 'passed',
+            files: incomplete ? [] : [source],
+          })
+        )
+        if (kind === 'warning' || failed) {
+          expect(result.output.issues).toContainEqual(
+            expect.objectContaining({ rule_id: 'fixture-check', severity: failed ? 'error' : 'warning' })
+          )
+        } else {
+          expect(result.output.issues).toEqual([])
+        }
+        expect(result.stdout + result.stderr).not.toContain('synthetic_clang_diagnostic')
+      }
+    )
+
     it('keeps an unreadable explicit compilation database incomplete without using the nearest database', () => {
       const root = fixture()
       const source = write(root, 'source.cpp', 'int value = 1;\n')
@@ -166,6 +333,7 @@ describe.each(distributions)('%s quality gates', (distribution) => {
       'separates %s Ruff execution from missing phase timings',
       (status) => {
         const root = fixture()
+        write(root, 'ruff.toml', '')
         const source = write(root, 'source.py', 'print(1)\n')
         const exitCode = { passed: 0, failed: 1, unavailable: 2 }[status]
         const diagnostics = status === 'failed' ? [{ filename: source, location: { row: 1 }, code: 'F821' }] : []
@@ -430,12 +598,14 @@ describe.each(distributions)('%s quality gates', (distribution) => {
     it('retains real JavaScript syntax errors as completed failed analysis', () => {
       const root = lintProject()
       const source = write(root, 'source.js', 'const = ;\n')
-      const result = run(distribution, 'quality', [source, '--language-checks'], root)
-      expect(result.status).toBe(1)
-      expect(result.output).toMatchObject({ complete: true, passed: false })
-      expect(result.output.issues).toContainEqual(
-        expect.objectContaining({ rule_id: 'parse-error', severity: 'error' })
-      )
+      for (const flags of [[], ['--skip-line-length']]) {
+        const result = run(distribution, 'quality', [source, '--language-checks', ...flags], root)
+        expect(result.status).toBe(1)
+        expect(result.output).toMatchObject({ complete: true, passed: false })
+        expect(result.output.issues).toContainEqual(
+          expect.objectContaining({ rule_id: 'parse-error', severity: 'error' })
+        )
+      }
     })
 
     it('maps real compiler diagnostics without exposing source literals', () => {

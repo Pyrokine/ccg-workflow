@@ -33,6 +33,8 @@ const CODE_EXT = new Set([
   '.inc',
   '.pl',
   '.pm',
+  '.sh',
+  '.bash',
 ]);
 const DOC_EXT = new Set(['.md', '.rst', '.txt', '.adoc']);
 const TEST_PATTERNS = [
@@ -442,7 +444,40 @@ function identifyModules(changes, root = process.cwd(), view) {
   return new Set(changes.map((change) => moduleForPath(change.path, root, view)));
 }
 
-function relatedDocuments(root, mod, changes, view) {
+function explicitDocuments(root, mode, requested, view) {
+  const files = requested.filter(
+    (file) => path.basename(path.dirname(file)) === 'docs' && DOC_EXT.has(path.extname(file).toLowerCase())
+  );
+  const docs = new Set();
+  if (mode !== 'staged' || !files.length) {
+    for (const file of files) {
+      addDocument(root, docs, file, view);
+    }
+    return docs;
+  }
+  const targets = new Set(files.map((file) => path.relative(root, file).split(path.sep).join('/')));
+  for (const record of git(root, 'ls-files', '--stage', '-z', '--', ...targets).split('\0')) {
+    const match = /^100(?:644|755) [\da-f]+ 0\t(.+)$/su.exec(record);
+    if (match && targets.has(match[1])) {
+      docs.add(match[1]);
+    }
+  }
+  return docs;
+}
+
+function matchesDocumentPath(stem, changes) {
+  const title = stem.replace(/_/gu, '-').replace(/-v\d+$/u, '');
+  return changes.some((change) => {
+    const { dir, name } = path.posix.parse(change.path.toLowerCase().replace(/_/gu, '-'));
+    if (name === title) {
+      return true;
+    }
+    const parts = dir ? [...dir.split('/'), name] : [name];
+    return parts.some((first, i) => parts.some((second, j) => i !== j && `${first}-${second}` === title));
+  });
+}
+
+function relatedDocuments(root, mod, changes, view, explicit) {
   const directory = path.join(root, mod);
   const docs = new Set();
   readModuleDocuments(root, directory, docs, view);
@@ -450,13 +485,18 @@ function relatedDocuments(root, mod, changes, view) {
   for (const change of changes) {
     names.add(path.basename(change.path, path.extname(change.path)).toLowerCase());
   }
-  for (const entry of directoryEntries(path.join(directory, 'docs'), view)) {
-    if (
-      entry.isFile() &&
-      DOC_EXT.has(path.extname(entry.name).toLowerCase()) &&
-      names.has(path.basename(entry.name, path.extname(entry.name)).toLowerCase())
-    ) {
-      addDocument(root, docs, path.join(directory, 'docs', entry.name), view);
+  const docsDir = path.posix.join(mod, 'docs');
+  for (const entry of directoryEntries(path.join(root, docsDir), view)) {
+    const { name, ext } = path.parse(entry.name.toLowerCase());
+    if (entry.isFile() && DOC_EXT.has(ext) && names.has(name)) {
+      addDocument(root, docs, path.join(root, docsDir, entry.name), view);
+    }
+  }
+  for (const file of explicit) {
+    const { dir, name } = path.posix.parse(file);
+    const stem = name.toLowerCase();
+    if (dir === docsDir && (names.has(stem) || matchesDocumentPath(stem, changes))) {
+      docs.add(file);
     }
   }
   return [...docs].sort();
@@ -472,17 +512,18 @@ function selectedChanges(mode, root, pathspecs, comparison) {
   return getWorkingChanges(root, pathspecs);
 }
 
-function checkDocSync(changes, modules, root = process.cwd(), mode = 'working', comparison) {
+function checkDocSync(changes, modules, root, { mode, comparison, requested }) {
   const docStatus = {},
     docSync = {},
     issues = [];
   const codeChanges = changes.filter((change) => change.is_code && !change.is_test && !change.test_only);
+  const explicit = codeChanges.length ? explicitDocuments(root, mode, requested, comparison?.view) : [];
   for (const mod of modules) {
     const modCode = codeChanges.filter((change) => moduleForPath(change.path, root, comparison?.view) === mod);
     if (!modCode.length) {
       continue;
     }
-    const docs = relatedDocuments(root, mod, modCode, comparison?.view);
+    const docs = relatedDocuments(root, mod, modCode, comparison?.view, explicit);
     const docChanges = docs.length ? selectedChanges(mode, root, docs, comparison) : [];
     const docPaths = new Set(
       [...docChanges, ...changes.filter((change) => docs.includes(change.path))]
@@ -564,7 +605,7 @@ function analyzeChanges(mode, root, pathspecs, comparison, requested) {
     docSync = {};
   if (changes.length) {
     modules = identifyModules(changes, root, comparison?.view);
-    const ds = checkDocSync(changes, modules, root, mode, comparison);
+    const ds = checkDocSync(changes, modules, root, { mode, comparison, requested });
     docStatus = ds.docStatus;
     docSync = ds.docSync;
     issues.push(...ds.issues, ...analyzeImpact(changes));

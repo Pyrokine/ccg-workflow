@@ -113,13 +113,13 @@ function baselineCounts(previous, content) {
 }
 
 function compareCurrentIssues(issues, context) {
-  for (const entry of issues) {
+  const changed = (entry) =>
+    !context.object ||
+    context.ranges.some(([start, count]) => entry.line_number >= start && entry.line_number < start + count);
+  // Reserve baseline matches for unchanged positions before matching inserted duplicates or moved findings.
+  for (const entry of [...issues].sort((left, right) => Number(changed(left)) - Number(changed(right)))) {
     if (entry.tool) {
-      entry.change_scope =
-        !context.object ||
-        context.ranges.some(([start, count]) => entry.line_number >= start && entry.line_number < start + count)
-          ? 'changed_lines'
-          : 'unchanged_lines';
+      entry.change_scope = changed(entry) ? 'changed_lines' : 'unchanged_lines';
       continue;
     }
     const key = fingerprint(entry, context.lines);
@@ -144,8 +144,7 @@ function compareBaselineEntry(entry, context) {
   const content = baselineContent(object, context);
   const previous = object ? context.analyze(path.join(context.root, previousName), content, entry.file) : [];
   const lines = (context.contents.get(entry.file) ?? fs.readFileSync(entry.file, { encoding: 'utf8' })).split('\n');
-  const ranges =
-    current.some((issue) => issue.tool) && object ? changedLines(context.root, context.revision, entry.name) : [];
+  const ranges = object ? changedLines(context.root, context.revision, entry.name, previousName) : [];
   compareCurrentIssues(current, { object, lines, ranges, counts: baselineCounts(previous, content) });
 }
 
@@ -171,11 +170,51 @@ function resetBaselineIssues(issues) {
   }
 }
 
+function gitExecutable(cwd) {
+  const windows = process.platform === 'win32';
+  const names = windows ? ['git.exe', 'git.com'] : ['git'];
+  const excluded = [fs.realpathSync.native(cwd), process.cwd()];
+  for (const entry of (process.env.PATH || '').split(path.delimiter)) {
+    const dir = windows ? entry.replace(/^"(.*)"$/u, '$1') : entry;
+    if (!path.isAbsolute(dir) || (windows && path.parse(dir).root.length === 1)) {
+      continue;
+    }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      if (isExecutableOutside(file, excluded)) {
+        return file;
+      }
+    }
+  }
+  throw new Error('Git executable not found in absolute PATH directories');
+}
+
+function isExecutableOutside(file, excluded) {
+  try {
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      return false;
+    }
+    fs.accessSync(file, fs.constants.X_OK);
+    const allowed = (dir) => excluded.every((root) => path.relative(root, dir) !== '');
+    return allowed(path.dirname(file)) && allowed(path.dirname(fs.realpathSync.native(file)));
+  } catch {
+    return false;
+  }
+}
+
 function git(root, ...args) {
   return execFileSync(
-    'git',
+    gitExecutable(root),
     ['--literal-pathspecs', '-c', 'core.quotepath=false', '-c', 'diff.relative=false', ...args],
-    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, maxBuffer: 32 * 1024 * 1024 }
+    {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10000,
+      maxBuffer: 32 * 1024 * 1024,
+      windowsHide: true,
+      env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+    }
   );
 }
 
@@ -304,8 +343,18 @@ function gitFileView(root, revision) {
   };
 }
 
-function changedLines(root, revision, name) {
-  const diff = git(root, 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', revision, '--', name);
+function changedLines(root, revision, name, previousName) {
+  const diff = git(
+    root,
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--find-renames',
+    '--unified=0',
+    revision,
+    '--',
+    ...new Set([previousName, name])
+  );
   return [...diff.matchAll(/^@@ -\d+(?:,\d+)? \+(?<start>\d+)(?:,(?<count>\d+))? @@/gm)].map((match) => [
     Number(match[1]),
     Number(match[2] ?? 1),

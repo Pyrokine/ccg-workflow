@@ -127,6 +127,7 @@ function clangDiagnostic(line, root) {
         ),
       unknown:
         Boolean(line.trim()) &&
+        !/^\[\d+\/\d+\] Processing file .+$/u.test(line) &&
         !/^\d+ warnings? generated\.|^Suppressed \d+ warnings?|^Use -header-filter|^Error while processing/u.test(line),
     };
   }
@@ -157,7 +158,7 @@ function clangResults(result, root) {
   return issues;
 }
 
-function clangTidy(database, files) {
+function clangTidy(database, files, options = {}) {
   database = path.resolve(database);
   const root = path.dirname(database);
   return runNative({ tool: 'clang-tidy', root, files }, 'clang-tidy', (context) => {
@@ -178,7 +179,21 @@ function clangTidy(database, files) {
     if (!covered.length) {
       throw new AnalysisError('No requested file has a compilation database entry');
     }
-    const result = context.run(['-p', root, '--quiet', ...covered]);
+    const args = ['-p', root, '--quiet'];
+    if (options.clangTidyConfig !== undefined) {
+      const config = path.resolve(options.clangTidyConfig);
+      if (!fs.statSync(config).isFile()) {
+        throw new AnalysisError('clang-tidy configuration must be a regular file');
+      }
+      args.push('--config-file=' + config);
+    }
+    if (options.clangTidyChecks !== undefined) {
+      if (!/^-?[\w*][\w*.-]*(?:,-?[\w*][\w*.-]*)*$/u.test(options.clangTidyChecks)) {
+        throw new AnalysisError('clang-tidy checks must be a comma-separated glob list');
+      }
+      args.push('--checks=' + options.clangTidyChecks);
+    }
+    const result = context.run([...args, ...covered]);
     return checked('clang-tidy', root, {
       requested: files,
       covered,
@@ -188,6 +203,14 @@ function clangTidy(database, files) {
   });
 }
 
+function shellInterpreter(file) {
+  const header = fs.readFileSync(file, { encoding: 'utf8' }).split('\n', 1)[0];
+  return (
+    /^#!.*\b(?<interpreter>bash|dash|ksh|zsh|sh)(?:\s|$)/u.exec(header)?.groups.interpreter ||
+    (path.extname(file).toLowerCase() === '.bash' ? 'bash' : 'sh')
+  );
+}
+
 function shellSyntax(root, files) {
   const results = { checks: [], issues: [], uncovered: [] };
   const deadline = Date.now() + TIMEOUT;
@@ -195,10 +218,7 @@ function shellSyntax(root, files) {
   delete env.BASH_ENV;
   delete env.ENV;
   for (const file of files) {
-    const header = fs.readFileSync(file, { encoding: 'utf8' }).split('\n', 1)[0];
-    const interpreter =
-      /^#!.*\b(?<interpreter>bash|dash|ksh|zsh|sh)(?:\s|$)/u.exec(header)?.groups.interpreter ||
-      (path.extname(file).toLowerCase() === '.bash' ? 'bash' : 'sh');
+    const interpreter = shellInterpreter(file);
     const command = executable(interpreter);
     let result;
     const remaining = deadline - Date.now();
@@ -287,4 +307,4 @@ function jsonSyntax(root, files) {
   });
 }
 
-module.exports = { ruff, clangTidy, shellSyntax, powershellSyntax, jsonSyntax };
+module.exports = { ruff, clangTidy, shellInterpreter, shellSyntax, powershellSyntax, jsonSyntax };

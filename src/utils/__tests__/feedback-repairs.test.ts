@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Analyze } from './language-checks-fixtures'
 import { fakeExecutable, limits, loadModule, root } from './language-checks-fixtures'
-import { distributions, fixture, repository, run, write } from './quality-gates-fixtures'
+import { distributions, fixture, git, repository, run, write } from './quality-gates-fixtures'
 
 describe.each(distributions)('%s confirmed feedback repairs', (distribution) => {
   it.each(['subprocess.Popen(args)', 'reopen(args.path)', 'bread(input.path)'])(
@@ -24,6 +25,40 @@ describe.each(distributions)('%s confirmed feedback repairs', (distribution) => 
       expect(result.output.findings).toContainEqual(expect.objectContaining({ rule_id: 'PATH_TRAVERSAL' }))
     }
   )
+
+  it.each(['working', 'staged', 'committed'])('relates explicitly selected API docs to changed code in %s', (mode) => {
+    const directory = repository()
+    const doc = 'docs/management-api-v0.md'
+    write(directory, 'README.md', '# Project\n')
+    write(directory, doc, '# Management API\n')
+    git(directory, 'add', '.')
+    git(directory, 'commit', '-qm', 'test: document APIs')
+    const source = write(directory, 'internal/api/handlers/management/usage.go', '// change\n'.repeat(60))
+    const related = write(directory, doc, '# Management API\n\nUsage\n')
+    const other = write(directory, 'docs/billing-api-v0.md', '# Billing API\n')
+    const notes = write(directory, 'docs/management-notes.md', '# Notes\n')
+    if (mode !== 'working') {
+      git(directory, 'add', '.')
+    }
+    if (mode === 'committed') {
+      git(directory, 'commit', '-qm', 'test: update APIs')
+    }
+    const args = [source, other, notes, '--mode', mode]
+    const result = run(distribution, 'change', [related, ...args], directory)
+    expect(result.status).toBe(0)
+    expect(result.output.doc_sync).toEqual({
+      'README.md': { exists: true, updated: false },
+      [doc]: { exists: true, updated: true },
+    })
+    expect(result.output.issues?.some((issue) => issue.message.includes('相关文档未更新'))).toBe(false)
+    for (const scope of [args, [directory, '--mode', mode]]) {
+      const unrelated = run(distribution, 'change', scope, directory)
+      expect(unrelated.output.doc_sync).toEqual({ 'README.md': { exists: true, updated: false } })
+      expect(unrelated.output.issues).toContainEqual(
+        expect.objectContaining({ severity: 'warning', message: expect.stringContaining('相关文档未更新') })
+      )
+    }
+  })
 
   it.each(['ignored.local.ts', 'build/nested.ts'])(
     'includes an explicitly selected ignored file with a visible notice: %s',
@@ -123,7 +158,7 @@ describe.each(distributions)('%s confirmed feedback repairs', (distribution) => 
     const manifest = write(directory, 'Cargo.toml', '[package]\nname="checks"\nversion="0.1.0"\n')
     write(directory, 'Cargo.lock', 'version = 3\n')
     const source = write(directory, 'src/lib.rs', 'pub fn work() {}\n')
-    const secret = 'synthetic-cargo-credential-123456'
+    const secret = randomUUID()
     const stderr = [
       `error: failed to download \`cache-entry\` from https://user:${secret}@example.com/cache`,
       secret,

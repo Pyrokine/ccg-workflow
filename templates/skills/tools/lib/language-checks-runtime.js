@@ -5,6 +5,53 @@ const path = require('node:path');
 const os = require('node:os');
 const childProcess = require('node:child_process');
 const { createRequire } = require('node:module');
+const { createHash } = require('node:crypto');
+
+let executions;
+
+function captureExecutions(analyze) {
+  const parent = executions;
+  const records = [];
+  executions = records;
+  try {
+    const result = analyze();
+    if (result) {
+      for (const check of result.checks) {
+        check.executions = records;
+      }
+    }
+    return result;
+  } finally {
+    executions = parent;
+  }
+}
+
+function executionRecord(command, args, cwd, result, timeout, started, input) {
+  const hash = (value) => createHash('sha256').update(value).digest('hex');
+  const report = result.output?.[3];
+  return {
+    command,
+    args: [...args],
+    cwd,
+    exit_code: result.status ?? null,
+    signal: result.signal ?? null,
+    outcome:
+      result.error?.code === 'ETIMEDOUT'
+        ? 'timed_out'
+        : result.error
+          ? 'unavailable'
+          : result.signal
+            ? 'terminated'
+            : 'exited',
+    timeout_ms: timeout,
+    duration_ms: Date.now() - started,
+    ...(result.error?.code ? { error_code: result.error.code } : {}),
+    ...(input === undefined ? {} : { stdin_sha256: hash(input) }),
+    ...(result.stdout == null ? {} : { stdout_sha256: hash(result.stdout) }),
+    ...(result.stderr == null ? {} : { stderr_sha256: hash(result.stderr) }),
+    ...(report == null ? {} : { report_sha256: hash(report) }),
+  };
+}
 
 const TIMEOUT = 30000;
 const NATIVE_TIMEOUT = 120000;
@@ -218,6 +265,7 @@ function execute(command, args, cwd, input = undefined, options = {}) {
   if (!Number.isSafeInteger(timeout) || timeout <= 0) {
     return { reason: 'Invalid analysis timeout' };
   }
+  const started = Date.now();
   const result = childProcess.spawnSync(command, args, {
     cwd,
     input,
@@ -229,6 +277,9 @@ function execute(command, args, cwd, input = undefined, options = {}) {
     windowsHide: true,
     shell: false,
   });
+  if (executions) {
+    executions.push(executionRecord(command, args, cwd, result, Math.min(timeout, NATIVE_TIMEOUT), started, input));
+  }
   const groupError = spawnOptions.detached && result.pid ? stopProcessGroup(result.pid) : undefined;
   if (groupError) {
     return { reason: groupError };
@@ -507,6 +558,7 @@ module.exports = {
   localModule,
   executable,
   execute,
+  captureExecutions,
   issue,
   unavailable,
   checked,

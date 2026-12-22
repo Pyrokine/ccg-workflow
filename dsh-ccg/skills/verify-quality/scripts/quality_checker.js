@@ -7,6 +7,9 @@ const {
   parseCliArgs,
   runCli,
   collectSourceFiles,
+  POWERSHELL_EXTENSIONS,
+  BATCH_EXTENSIONS,
+  windowsScriptSource,
   buildReport,
   reportBaselines,
   hasFatal,
@@ -23,6 +26,7 @@ const MIN_FUNCTION_NAME_LENGTH = 2;
 
 const EXCLUDE_DIRS = new Set([
   '.git',
+  '.ccg',
   'node_modules',
   '__pycache__',
   '.venv',
@@ -61,7 +65,8 @@ const CODE_EXTENSIONS = new Set([
   '.inc',
   '.sh',
   '.bash',
-  '.ps1',
+  ...POWERSHELL_EXTENSIONS,
+  ...BATCH_EXTENSIONS,
   '.json',
 ]);
 
@@ -93,10 +98,10 @@ function sourceMetrics(filePath, lines) {
   };
 }
 
-function metricIssues(filePath, metrics, lines) {
+function metricIssues(filePath, metrics, lines, skipLineLength) {
   const issues = [];
   for (const [index, line] of lines.entries()) {
-    if (line.length > MAX_LINE_LENGTH) {
+    if (!skipLineLength && line.length > MAX_LINE_LENGTH) {
       issues.push({
         severity: 'info',
         category: '格式',
@@ -383,13 +388,20 @@ function pythonClasses(filePath, content) {
   return { count: classes.length, issues };
 }
 
-function scanSelectedFiles(files, result) {
+function sourceIdentity(file) {
+  const stat = fs.statSync(file, { bigint: true });
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String).join(':');
+}
+
+function scanSelectedFiles(files, result, options) {
   const contents = new Map();
+  const identities = new Map();
   for (const file of files) {
     try {
+      identities.set(file, sourceIdentity(file));
       const content = fs.readFileSync(file, { encoding: 'utf8' });
       contents.set(file, content);
-      const { metrics, issues } = analyzeFile(file, content);
+      const { metrics, issues } = analyzeFile(file, content, options);
       result.files_scanned++;
       result.file_metrics.push(metrics);
       result.issues.push(...issues);
@@ -399,61 +411,119 @@ function scanSelectedFiles(files, result) {
       result.scan_errors.push({ path: file, code: error.code || 'READ_FAILED', message: error.message });
     }
   }
-  return contents;
+  return { contents, identities };
 }
 
-function analyzeLanguages(files, result, targetVersion, explicitConfig, compilationDatabase) {
+function validateInputs(selected, contents, identities, result, excludeDirs, options) {
+  for (const file of contents.keys()) {
+    try {
+      if (sourceIdentity(file) === identities.get(file)) {
+        continue;
+      }
+      result.scan_errors.push({
+        path: file,
+        code: 'INPUT_CHANGED',
+        message: 'Source changed during analysis; rerun this check',
+      });
+    } catch (error) {
+      result.scan_errors.push({
+        path: file,
+        code: 'INPUT_CHANGED',
+        message: 'Source became unavailable during analysis: ' + error.code,
+      });
+    }
+  }
+  const current = collectSourceFiles(
+    selected.requested_paths,
+    CODE_EXTENSIONS,
+    excludeDirs,
+    undefined,
+    options.evidenceFile ? [options.evidenceFile] : []
+  );
+  if (JSON.stringify([...current.files].sort()) !== JSON.stringify([...selected.files].sort())) {
+    result.scan_errors.push({
+      path: result.scan_path,
+      code: 'COVERAGE_CHANGED',
+      message: 'Requested file inventory changed during analysis',
+    });
+  }
+}
+
+function analyzeLanguages(files, result, options) {
   const { runLanguageChecks } = require('../../lib/language-checks.js');
   const language = runLanguageChecks(
     files,
     { maxComplexity: MAX_COMPLEXITY, maxFunctionLength: MAX_FUNCTION_LENGTH, maxParameters: MAX_PARAMETERS },
-    targetVersion,
-    explicitConfig,
-    compilationDatabase
+    options.targetVersion,
+    options.eslintConfig,
+    options.compilationDatabase,
+    options
   );
   result.checks = language.checks;
   result.uncovered = language.uncovered;
   result.issues.push(...language.issues);
+  if (language.evidence_store) {
+    result.evidence_store = language.evidence_store;
+    if (language.evidence_store.status === 'unavailable') {
+      result.scan_errors.push({
+        path: options.evidenceFile,
+        code: 'EVIDENCE_UNAVAILABLE',
+        message: language.evidence_store.reason,
+      });
+    }
+  }
 }
 
 function languageComplete(result) {
   return (
     result.checks.length > 0 &&
     result.uncovered.length === 0 &&
-    result.checks.every((check) => ['passed', 'failed'].includes(check.status))
+    result.checks.every((check) => ['passed', 'failed'].includes(check.status) && check.evidence?.current !== false)
   );
 }
 
 /**
  * @param {string} filePath
  * @param {string} [content]
+ * @param {boolean} [skipLineLength]
  */
-function analyzeGenericFile(filePath, content = fs.readFileSync(filePath, { encoding: 'utf-8' })) {
+function analyzeGenericFile(
+  filePath,
+  content = fs.readFileSync(filePath, { encoding: 'utf-8' }),
+  skipLineLength = false
+) {
   const lines = content.split('\n');
   const metrics = sourceMetrics(filePath, lines);
-  const prefix = COMMENT_PREFIXES[path.extname(filePath).toLowerCase()] || '//';
-  for (const line of lines) {
+  const ext = path.extname(filePath).toLowerCase();
+  const script = windowsScriptSource(ext, content)?.split('\n');
+  const prefix = COMMENT_PREFIXES[ext] || '//';
+  for (const [index, line] of lines.entries()) {
     const stripped = line.trim();
     if (!stripped) {
       metrics.blank_lines++;
-    } else if (stripped.startsWith(prefix) || stripped.startsWith('/*') || stripped.startsWith('*')) {
+    } else if (script ? !script[index].trim() : stripped.startsWith(prefix) || /^\/?\*/u.test(stripped)) {
       metrics.comment_lines++;
     } else {
       metrics.code_lines++;
     }
   }
-  return { metrics, issues: metricIssues(filePath, metrics, lines) };
+  return { metrics, issues: metricIssues(filePath, metrics, lines, skipLineLength) };
 }
 
 /**
  * @param {string} filePath
  * @param {string} [content]
+ * @param {boolean} [skipLineLength]
  */
-function analyzePythonFile(filePath, content = fs.readFileSync(filePath, { encoding: 'utf-8' })) {
+function analyzePythonFile(
+  filePath,
+  content = fs.readFileSync(filePath, { encoding: 'utf-8' }),
+  skipLineLength = false
+) {
   const lines = content.split('\n');
   const metrics = sourceMetrics(filePath, lines);
   measurePythonLines(lines, metrics);
-  const issues = metricIssues(filePath, metrics, lines);
+  const issues = metricIssues(filePath, metrics, lines, skipLineLength);
   // Collect balanced signatures without requiring a Python runtime.
   const functions = [];
   const pattern = /^(?<indent>[ \t]*)(?:async\s+)?def\s+(?<name>[_\p{ID_Start}][_\p{ID_Continue}]*)\s*\(/gmu;
@@ -486,14 +556,20 @@ function analyzePythonFile(filePath, content = fs.readFileSync(filePath, { encod
 
 // --- Directory scan ---
 
-function analyzeFile(file, content) {
+function analyzeFile(file, content, options) {
   return path.extname(file).toLowerCase() === '.py'
-    ? analyzePythonFile(file, content)
-    : analyzeGenericFile(file, content);
+    ? analyzePythonFile(file, content, options.skipLineLength)
+    : analyzeGenericFile(file, content, options.skipLineLength);
 }
 
 function scanDirectory(targets, excludeDirs, options = {}) {
-  const selected = collectSourceFiles(targets, CODE_EXTENSIONS, excludeDirs);
+  const selected = collectSourceFiles(
+    targets,
+    CODE_EXTENSIONS,
+    excludeDirs,
+    undefined,
+    options.evidenceFile ? [options.evidenceFile] : []
+  );
   const result = {
     scan_path:
       selected.requested_paths.length === 1 ? selected.requested_paths[0] : `${selected.requested_paths.length} 个目标`,
@@ -501,6 +577,7 @@ function scanDirectory(targets, excludeDirs, options = {}) {
     coverage: selected.coverage,
     scan_errors: selected.errors,
     analysis_mode: options.languageChecks ? 'language' : 'text',
+    disabled_rules: options.skipLineLength ? ['LINE_LENGTH'] : [],
     supported_file_types: [...CODE_EXTENSIONS].sort(),
     checks: [],
     uncovered: [],
@@ -511,21 +588,22 @@ function scanDirectory(targets, excludeDirs, options = {}) {
     issues: [],
     file_metrics: [],
   };
-  const contents = scanSelectedFiles(selected.files, result);
+  const { contents, identities } = scanSelectedFiles(selected.files, result, options);
   const files = [...contents.keys()];
   if (options.languageChecks && files.length) {
-    analyzeLanguages(files, result, options.targetVersion, options.eslintConfig, options.compilationDatabase);
+    analyzeLanguages(files, result, options);
   }
   const compared = compareBaseline(
     files,
     result.issues,
-    (file, content) => analyzeFile(file, content).issues,
+    (file, content) => analyzeFile(file, content, options).issues,
     options.base,
     contents
   );
   result.baseline = compared.baseline;
   result.origin_counts = compared.origin_counts;
   result.scan_errors.push(...compared.errors);
+  validateInputs(selected, contents, identities, result, excludeDirs, options);
   result.complete =
     result.files_scanned > 0 &&
     result.scan_errors.length === 0 &&
@@ -561,6 +639,9 @@ function formatReport(result, verbose) {
     扫描路径: result.scan_path,
     扫描文件: result.files_scanned,
     检查范围: result.analysis_mode === 'language' ? '文本规则与语言工具' : '文本规则（未请求语言检查）',
+    行长规则: result.disabled_rules.includes('LINE_LENGTH')
+      ? '已关闭（LINE_LENGTH），调用方需另行运行排版器检查'
+      : '已启用（LINE_LENGTH，120 字符）',
     支持类型: result.supported_file_types.join(', '),
     阶段耗时:
       result.checks
@@ -580,6 +661,18 @@ function formatReport(result, verbose) {
         ),
       ].join('\n') || '未执行',
     语言未覆盖: reportUncovered(result),
+    ...(result.evidence_store
+      ? {
+          证据复用: result.checks
+            .map(
+              (check) =>
+                `${check.tool}: ${check.evidence?.status || 'unavailable'}` +
+                (check.evidence?.reason ? ` (${check.evidence.reason})` : '')
+            )
+            .join('\n'),
+          证据文件: `${result.evidence_store.path}: ${result.evidence_store.status}`,
+        }
+      : {}),
     比较基线: reportBaselines(result.baseline, result.requested_paths),
     分析完整性: result.complete ? '完整' : '未完成',
     未分析: result.scan_errors.map((error) => error.path + ': ' + error.message).join('\n') || '无',
@@ -611,21 +704,35 @@ function formatReport(result, verbose) {
 function main() {
   const opts = parseCliArgs(process.argv, {
     languageChecks: false,
+    skipLineLength: false,
     base: undefined,
     targetVersion: undefined,
     eslintConfig: undefined,
     compilationDatabase: undefined,
+    clangTidyChecks: undefined,
+    clangTidyConfig: undefined,
+    evidenceFile: undefined,
+    evidenceInputs: [],
+    evidenceEnvironment: [],
   });
   if (opts.help) {
     console.log(
-      'Usage: quality_checker.js [paths...] [--language-checks] [--target-version py38] ' +
+      'Usage: quality_checker.js [paths...] [--language-checks] [--skip-line-length] [--target-version py38] ' +
         '[--eslint-config file] [--compilation-database compile_commands.json] ' +
+        '[--clang-tidy-checks globs] [--clang-tidy-config file] ' +
+        '[--evidence file] [--evidence-input path] [--evidence-env name] ' +
         '[--base ref] [-v] [--json] [--exclude dirs...]'
     );
     return;
   }
   if (opts.mode) {
     throw new Error('--mode is only supported by verify-change');
+  }
+  if (opts.evidenceFile !== undefined && !opts.languageChecks) {
+    throw new Error('--evidence requires --language-checks');
+  }
+  if ((opts.evidenceInputs.length || opts.evidenceEnvironment.length) && opts.evidenceFile === undefined) {
+    throw new Error('--evidence-input and --evidence-env require --evidence');
   }
   if (opts.eslintConfig !== undefined) {
     if (!opts.languageChecks) {
@@ -646,6 +753,15 @@ function main() {
     }
     if (!fs.statSync(opts.compilationDatabase).isFile()) {
       throw new Error('--compilation-database must name a regular file');
+    }
+  }
+  if ((opts.clangTidyChecks !== undefined || opts.clangTidyConfig !== undefined) && !opts.languageChecks) {
+    throw new Error('--clang-tidy-checks and --clang-tidy-config require --language-checks');
+  }
+  if (opts.clangTidyConfig !== undefined) {
+    opts.clangTidyConfig = path.resolve(opts.clangTidyConfig);
+    if (!fs.statSync(opts.clangTidyConfig).isFile()) {
+      throw new Error('--clang-tidy-config must name a regular configuration file');
     }
   }
   const result = scanDirectory(opts.targets, new Set([...EXCLUDE_DIRS, ...(opts.exclude || [])]), opts);

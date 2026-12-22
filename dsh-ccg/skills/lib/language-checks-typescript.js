@@ -5,28 +5,63 @@ const os = require('node:os');
 const path = require('node:path');
 const { ancestors, canonical, execute, issue, checked, unavailable } = require('./language-checks-runtime.js');
 
+function observeInputs(host, inputRequests) {
+  if (inputRequests) {
+    for (const name of [
+      'readFile',
+      'fileExists',
+      'directoryExists',
+      'getDirectories',
+      'readDirectory',
+      'getSourceFile',
+      'realpath',
+    ]) {
+      const operation = host[name];
+      if (typeof operation === 'function') {
+        host[name] = (...args) => {
+          const file = path.resolve(args[0]);
+          inputRequests.paths.add(file);
+          if (name === 'readDirectory' || name === 'getDirectories') {
+            inputRequests.directories.add(file);
+          }
+          const result = operation.apply(host, args);
+          if ((name === 'readFile' || name === 'getSourceFile') && result !== undefined) {
+            inputRequests.files.add(file);
+          }
+          return result;
+        };
+      }
+    }
+  }
+  return host;
+}
+
 /**
  * @param {Iterable<string>} configs
  * @param {typeof import('typescript')} ts
  */
-function typescriptProjects(configs, ts) {
+function typescriptProjects(configs, ts, inputRequests, phase) {
   const projects = new Map();
   function load(config) {
     config = canonical(config);
     if (projects.has(config)) {
       return;
     }
+    phase('typescript-config', config);
     const parsed = ts.getParsedCommandLineOfConfigFile(
       config,
       { noEmit: true },
-      {
-        useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
-        getCurrentDirectory: ts.sys.getCurrentDirectory,
-        readDirectory: ts.sys.readDirectory,
-        fileExists: ts.sys.fileExists,
-        readFile: ts.sys.readFile,
-        onUnRecoverableConfigFileDiagnostic() {},
-      }
+      observeInputs(
+        {
+          useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+          getCurrentDirectory: ts.sys.getCurrentDirectory,
+          readDirectory: ts.sys.readDirectory,
+          fileExists: ts.sys.fileExists,
+          readFile: ts.sys.readFile,
+          onUnRecoverableConfigFileDiagnostic() {},
+        },
+        inputRequests
+      )
     );
     if (!parsed || parsed.errors.length) {
       throw new Error();
@@ -58,27 +93,48 @@ function typescriptApiIssue(ts, diagnostic) {
   return issue('typescript', severity, diagnostic.file.fileName, line, `TS${diagnostic.code}`);
 }
 
+/** @param {typeof import('typescript')} ts */
+function typescriptCompilerHost(ts, options, inputRequests) {
+  const mode = ts.JSDocParsingMode?.ParseForTypeErrors;
+  if (typeof ts.createCompilerHost !== 'function' || (!inputRequests && mode === undefined)) {
+    return undefined;
+  }
+  const host = ts.createCompilerHost(options);
+  if (mode !== undefined) {
+    host.jsDocParsingMode = mode;
+  }
+  return observeInputs(host, inputRequests);
+}
+
 /**
  * @param {{root: string, files: string[]}} job
  * @param {typeof import('typescript')} ts
  * @param {string} config
  * @param {import('typescript').ParsedCommandLine} parsed
  */
-function typescriptProgram(job, ts, config, parsed) {
+function typescriptProgram(job, ts, config, parsed, inputRequests, phase) {
   if (!parsed.fileNames.length) {
     return null;
   }
+  phase('typescript-program', config);
   const program = ts.createProgram({
     rootNames: parsed.fileNames,
     options: parsed.options,
     projectReferences: parsed.projectReferences,
     configFileParsingDiagnostics: parsed.errors,
+    host: typescriptCompilerHost(ts, parsed.options, inputRequests),
   });
   const sources = new Set(program.getSourceFiles().map((file) => canonical(file.fileName)));
+  if (inputRequests) {
+    for (const source of sources) {
+      inputRequests.files.add(source);
+    }
+  }
   const inputs = job.files.filter((file) => sources.has(canonical(file)));
   if (!inputs.length) {
     return null;
   }
+  phase('typescript-diagnostics', config);
   const diagnostics = ts.getPreEmitDiagnostics(program);
   const invalid = diagnostics.some(
     (diagnostic) =>
@@ -111,15 +167,17 @@ function typescriptCoverage(job, result, covered) {
   };
 }
 
-function typescriptWorker(job) {
+function typescriptWorker(job, phase = () => {}) {
+  phase('tool-loading');
   const ts = require(job.modulePath);
   if (typeof ts.getParsedCommandLineOfConfigFile !== 'function' || typeof ts.createProgram !== 'function') {
     return { compilerApi: false };
   }
   const result = { checks: [], issues: [] };
   const covered = new Set();
-  for (const [config, parsed] of typescriptProjects(job.configs, ts)) {
-    const project = typescriptProgram(job, ts, config, parsed);
+  const inputRequests = job.recordInputs ? { paths: new Set(), files: new Set(), directories: new Set() } : undefined;
+  for (const [config, parsed] of typescriptProjects(job.configs, ts, inputRequests, phase)) {
+    const project = typescriptProgram(job, ts, config, parsed, inputRequests, phase);
     if (!project) {
       continue;
     }
@@ -132,7 +190,17 @@ function typescriptWorker(job) {
       covered.add(file);
     }
   }
-  return typescriptCoverage(job, result, covered);
+  const coverage = typescriptCoverage(job, result, covered);
+  if (inputRequests && coverage.checks.length) {
+    // 项目组共享证据，记录全部配置和程序的查找，包括当前未覆盖请求文件的程序
+    Object.assign(coverage.checks[0], {
+      input_files: [...inputRequests.files].sort(),
+      input_requests: [...inputRequests.paths].sort(),
+      input_directories: [...inputRequests.directories].sort(),
+      input_inventory_complete: typeof ts.createCompilerHost === 'function',
+    });
+  }
+  return coverage;
 }
 
 function typescriptCliExecutable(modulePath) {
@@ -159,6 +227,12 @@ function typescriptCliExecutable(modulePath) {
 }
 
 function invokeTypescript(context, config, flags) {
+  const phase = flags.includes('--showConfig')
+    ? 'typescript-config'
+    : flags.includes('--listFilesOnly')
+      ? 'typescript-file-inventory'
+      : 'typescript-diagnostics';
+  context.phase(phase, config);
   const timeout = context.deadline - Date.now();
   if (timeout <= 0) {
     throw new Error('Analysis timed out');
@@ -224,6 +298,9 @@ function loadTypescriptCli(context, config) {
       issues: diagnostics,
       reason: 'Project-local TypeScript CLI; project file inventory; no emit; temporary build-info only',
     });
+    if (context.job.recordInputs) {
+      result.checks[0].input_inventory_complete = false;
+    }
     context.issues.push(...result.issues);
     context.checks.push(...result.checks);
   }
@@ -233,7 +310,8 @@ function loadTypescriptCli(context, config) {
   }
 }
 
-function typescriptCli(job, deadline) {
+function typescriptCli(job, deadline, phase = () => {}) {
+  phase('typescript-cli-setup');
   const executable = typescriptCliExecutable(job.modulePath);
   if (executable.reason) {
     return unavailable('typescript', job.root, job.files, executable.reason);
@@ -242,6 +320,7 @@ function typescriptCli(job, deadline) {
   const context = {
     job,
     deadline,
+    phase,
     temporary,
     cli: executable.cli,
     projects: new Set(),

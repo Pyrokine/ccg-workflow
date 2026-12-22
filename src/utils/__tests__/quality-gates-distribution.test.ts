@@ -18,6 +18,7 @@ const bundledResources = [
   'lib/shared.js',
   'lib/git-baseline.js',
   'lib/language-checks.js',
+  'lib/quality-evidence.js',
   'lib/language-checks-runtime.js',
   'lib/language-checks-native.js',
   'lib/language-checks-go.js',
@@ -30,7 +31,11 @@ const bundledResources = [
 
 it('executes language checks through the generated command and runner', () => {
   const root = lintProject()
-  const source = write(root, 'source.js', 'debugger;\n')
+  const source = write(
+    root,
+    'source.js',
+    `export const url = 'https://example.com/${'segment/'.repeat(25)}';\ndebugger;\n`
+  )
   const skills = join(packageRoot, 'templates', 'skills')
   const catalog = collectInvocableSkills(skills)
   const quality = catalog.find((skill) => skill.name === 'verify-quality')
@@ -50,7 +55,7 @@ it('executes language checks through the generated command and runner', () => {
     `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(capture)}\nexec ${JSON.stringify(process.execPath)} "$@"\n`
   )
   chmodSync(wrapper, 0o755)
-  for (const flag of ['', '--language-checks']) {
+  for (const flag of ['', '--language-checks', '--skip-line-length', '--language-checks --skip-line-length']) {
     const result = spawnSync(
       'bash',
       ['-c', command.replace('$ARGUMENTS', `${JSON.stringify(source)} ${flag} --json`)],
@@ -61,12 +66,23 @@ it('executes language checks through the generated command and runner', () => {
       }
     )
     expect(result.status, result.stderr).toBe(1)
-    expect(JSON.parse(result.stdout)).toMatchObject({ complete: true, passed: false, analysis_mode: 'language' })
-    expect(
-      readFileSync(capture, 'utf8')
-        .split('\n')
-        .filter((arg) => arg === '--language-checks')
-    ).toHaveLength(1)
+    const output = JSON.parse(result.stdout)
+    expect(output).toMatchObject({
+      complete: true,
+      passed: false,
+      analysis_mode: 'language',
+      files_scanned: 1,
+      disabled_rules: flag.includes('--skip-line-length') ? ['LINE_LENGTH'] : [],
+    })
+    expect(output.issues).toContainEqual(expect.objectContaining({ rule_id: 'no-debugger' }))
+    const argumentsList = readFileSync(capture, 'utf8').split('\n')
+    expect(argumentsList.filter((arg) => arg === '--language-checks')).toHaveLength(1)
+    expect(argumentsList.filter((arg) => arg === '--skip-line-length')).toHaveLength(
+      flag.includes('--skip-line-length') ? 1 : 0
+    )
+    expect(output.issues.filter((issue: { rule_id: string }) => issue.rule_id === 'LINE_LENGTH')).toHaveLength(
+      flag.includes('--skip-line-length') ? 0 : 1
+    )
   }
   const direct = spawnSync(process.execPath, [join(skills, 'run_skill.js'), 'verify-quality', source, '--json'], {
     cwd: root,
@@ -74,7 +90,24 @@ it('executes language checks through the generated command and runner', () => {
     encoding: 'utf8',
   })
   expect(direct.status, direct.stderr).toBe(0)
-  expect(JSON.parse(direct.stdout)).toMatchObject({ complete: true, analysis_mode: 'text' })
+  expect(JSON.parse(direct.stdout)).toMatchObject({ complete: true, analysis_mode: 'text', disabled_rules: [] })
+  const selected = spawnSync(
+    process.execPath,
+    [join(skills, 'run_skill.js'), 'verify-quality', source, '--skip-line-length', '--json'],
+    {
+      cwd: root,
+      env: { ...process.env, SAGE_SKILLS_DIR: skills },
+      encoding: 'utf8',
+    }
+  )
+  expect(selected.status, selected.stderr).toBe(0)
+  expect(JSON.parse(selected.stdout)).toMatchObject({
+    complete: true,
+    analysis_mode: 'text',
+    disabled_rules: ['LINE_LENGTH'],
+    issues: [],
+    files_scanned: 1,
+  })
   const security = catalog.find((skill) => skill.name === 'verify-security')
   if (!security) {
     throw new Error('Security skill is missing')

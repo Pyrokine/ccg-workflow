@@ -459,6 +459,46 @@ describe.each(distributions)('%s language tool execution', (distribution) => {
     expect(JSON.stringify(result)).not.toContain('synthetic_callback_credential_12345')
   })
 
+  it.each(['eslint', 'typescript'])('retains the %s phase and tool entry when the worker times out', (tool) => {
+    const directory = fixture()
+    fakeEslint(directory, tool === 'eslint' ? 'this.lintFiles = () => { while (true) {} };' : '')
+    const source = write(directory, tool === 'eslint' ? 'source.js' : 'source.ts', '')
+    if (tool === 'typescript') {
+      write(directory, 'tsconfig.json', '{"files":["source.ts"]}')
+      write(directory, 'node_modules/typescript/package.json', '{"main":"index.cjs"}')
+      write(
+        directory,
+        'node_modules/typescript/index.cjs',
+        `module.exports = {
+        sys: {},
+        getParsedCommandLineOfConfigFile: () => ({ fileNames: [${JSON.stringify(source)}], options: {}, errors: [] }),
+        createProgram: () => ({ getSourceFiles: () => [{fileName: ${JSON.stringify(source)}}] }),
+        getPreEmitDiagnostics: () => { while (true) {} }
+      };`
+      )
+    }
+    const cp = loadModule('node:child_process') as typeof import('node:child_process')
+    const nativeSpawn = cp.spawnSync
+    vi.spyOn(cp, 'spawnSync').mockImplementation((command, args, options) =>
+      nativeSpawn(command, args, { ...options, timeout: 1000 })
+    )
+    const result = runLanguageChecks([source], limits)
+    expect(result.checks.find((entry) => entry.tool === tool)).toMatchObject({
+      status: 'unavailable',
+      reason: 'Analysis timed out',
+      tool_entry: join(directory, 'node_modules', tool, 'index.cjs'),
+      timing: {
+        budget_ms: 30000,
+        phase: tool === 'eslint' ? 'eslint-lint' : 'typescript-diagnostics',
+        elapsed_ms: expect.any(Number),
+        phases: expect.arrayContaining([
+          expect.objectContaining({ phase: 'tool-loading', duration_ms: expect.any(Number) }),
+        ]),
+      },
+      executions: [expect.objectContaining({ outcome: 'timed_out', error_code: 'ETIMEDOUT' })],
+    })
+  })
+
   it('enforces process timeout and output bounds with explicit argv', () => {
     const directory = fixture()
     fakeEslint(directory)

@@ -114,16 +114,28 @@ describe('native skill integration', () => {
     )
     const source = join(project, 'source.js')
     await fs.writeFile(source, 'debugger;\n')
-    const result = spawnSync(process.execPath, [script, source, '--language-checks', '--json'], {
-      cwd: project,
-      encoding: 'utf8',
-    })
+    const args = [script, source, '--language-checks', '--evidence', join(project, '.ccg', 'quality.json'), '--json']
+    const options = { cwd: project, encoding: 'utf8' as const }
+    const result = spawnSync(process.execPath, args, options)
     expect(result.status).toBe(1)
     expect(JSON.parse(result.stdout)).toMatchObject({
       complete: true,
       passed: false,
       analysis_mode: 'language',
       checks: [expect.objectContaining({ tool: 'eslint', status: 'failed', files: [source] })],
+    })
+    const cached = spawnSync(process.execPath, args, options)
+    expect(cached.status, cached.stderr).toBe(1)
+    expect(JSON.parse(cached.stdout)).toMatchObject({
+      complete: true,
+      passed: false,
+      checks: [
+        expect.objectContaining({
+          tool: 'eslint',
+          status: 'failed',
+          evidence: expect.objectContaining({ status: 'reused', current: true }),
+        }),
+      ],
     })
   }, 30_000)
 

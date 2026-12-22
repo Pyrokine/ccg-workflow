@@ -18,7 +18,12 @@ function parseCliValue(result, args, index, name) {
     '--target-version': 'targetVersion',
     '--eslint-config': 'eslintConfig',
     '--compilation-database': 'compilationDatabase',
+    '--clang-tidy-checks': 'clangTidyChecks',
+    '--clang-tidy-config': 'clangTidyConfig',
     '--python-file': 'pythonFile',
+    '--evidence': 'evidenceFile',
+    '--evidence-input': 'evidenceInputs',
+    '--evidence-env': 'evidenceEnvironment',
   };
   const field = fields[name];
   if (!field || (field !== 'mode' && !Object.hasOwn(result, field))) {
@@ -33,10 +38,22 @@ function parseCliValue(result, args, index, name) {
     targetVersion: 'a Ruff target version such as py38',
     eslintConfig: 'an ESLint configuration file',
     compilationDatabase: 'a compile_commands.json file',
+    clangTidyChecks: 'a comma-separated clang-tidy check list',
+    clangTidyConfig: 'a clang-tidy configuration file',
     pythonFile: 'an explicitly requested Python source file',
+    evidenceFile: 'an evidence JSON file',
+    evidenceInputs: 'a related input file or directory',
+    evidenceEnvironment: 'an environment variable name',
   }[field];
-  if (!value || value.startsWith('-')) {
+  if (
+    !value ||
+    (value.startsWith('-') && !(field === 'clangTidyChecks' && /^-?[\w*][\w*.-]*(?:,-?[\w*][\w*.-]*)*$/u.test(value)))
+  ) {
     throw new Error(name + ' requires ' + description);
+  }
+  if (field === 'evidenceInputs' || field === 'evidenceEnvironment') {
+    result[field].push(value);
+    return index;
   }
   if (result[field] !== undefined) {
     throw new Error(name + ' may only be supplied once');
@@ -72,6 +89,10 @@ function parseCliFlag(result, args, index) {
   }
   if (arg === '--language-checks' && Object.hasOwn(result, 'languageChecks')) {
     result.languageChecks = true;
+    return index;
+  }
+  if (arg === '--skip-line-length' && Object.hasOwn(result, 'skipLineLength')) {
+    result.skipLineLength = true;
     return index;
   }
   const name = arg.split('=', 1)[0];
@@ -132,6 +153,9 @@ function addSourceFile(target, explicit, count, context) {
 }
 
 function visitSource(target, explicit, count, context) {
+  if (context.omitted.has(target)) {
+    return;
+  }
   let stat;
   try {
     stat = explicit ? fs.statSync(target) : fs.lstatSync(target);
@@ -283,6 +307,24 @@ function runCli(main) {
   }
 }
 
+const POWERSHELL_EXTENSIONS = ['.ps1', '.psm1', '.psd1'];
+const BATCH_EXTENSIONS = ['.cmd', '.bat'];
+
+function windowsScriptSource(ext, content) {
+  if (BATCH_EXTENSIONS.includes(ext)) {
+    return content.replace(/^[^\S\r\n]*(?:::|@?rem(?=[\s.]|$))[^\r\n]*/gimu, '');
+  }
+  if (!POWERSHELL_EXTENSIONS.includes(ext)) {
+    return undefined;
+  }
+  // 先识别字符串和转义字符，再用空格替换注释，保留源码和 Git 基线中的行列位置
+  const hereString = /@(?<quote>["'])[ \t]*(?=\r?\n)[\s\S]*?(?:\n\k<quote>@|$)/;
+  const quoted = /`[\s\S]|"(?:`[\s\S]|[^"`])*(?:"|$)|'[^']*(?:'|$)/;
+  const comment = /<#[\s\S]*?(?:#>|$)|#[^\r\n]*/;
+  const tokens = new RegExp([hereString.source, quoted.source, comment.source].join('|'), 'g');
+  return content.replace(tokens, (text) => (/^<?#/u.test(text) ? text.replace(/[^\r\n]/g, ' ') : text));
+}
+
 // 目录中的非源码文件不计入分析范围，显式请求的未支持文件必须报告
 const SOURCE_EXTENSIONS = new Set([
   '.py',
@@ -317,7 +359,8 @@ const SOURCE_EXTENSIONS = new Set([
   '.inc',
   '.sh',
   '.bash',
-  '.ps1',
+  ...POWERSHELL_EXTENSIONS,
+  ...BATCH_EXTENSIONS,
   '.cs',
   '.swift',
 ]);
@@ -347,7 +390,7 @@ function sourceExtension(filePath, content) {
     : '';
 }
 
-function collectSourceFiles(targets, extensions, excludes, pythonFile) {
+function collectSourceFiles(targets, extensions, excludes, pythonFile, omittedPaths = []) {
   const requested = [...new Set(targets.map((target) => path.resolve(target)))];
   const pythonTarget = pythonFile === undefined ? undefined : path.resolve(pythonFile);
   if (pythonTarget !== undefined && !requested.includes(pythonTarget)) {
@@ -358,6 +401,7 @@ function collectSourceFiles(targets, extensions, excludes, pythonFile) {
     errors: [],
     seen: new Map(),
     excluded: new Set(excludes),
+    omitted: new Set(omittedPaths.map((file) => path.resolve(file))),
     extensions,
     pythonFile: pythonTarget,
   };
@@ -473,6 +517,9 @@ module.exports = {
   runCli,
   collectSourceFiles,
   sourceExtension,
+  POWERSHELL_EXTENSIONS,
+  BATCH_EXTENSIONS,
+  windowsScriptSource,
   buildReport,
   reportBaselines,
   countBySeverity,

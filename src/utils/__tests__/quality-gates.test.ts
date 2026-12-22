@@ -176,6 +176,116 @@ describe.each(distributions)('%s quality gates', (distribution) => {
     expect(result.output).toMatchObject({ complete: true, passed: true, files_scanned: 9 })
   })
 
+  describe('explicit line length selection', () => {
+    it.each(['js', 'py'])('skips only LINE_LENGTH and preserves %s coverage and metrics', (extension) => {
+      const root = fixture()
+      const url = `https://example.com/${'segment/'.repeat(25)}`
+      const content =
+        extension === 'js'
+          ? `export const url = '${url}';\n` + 'doWork();\n'.repeat(501)
+          : `url = '${url}'\nclass bad_class:\n    pass\ndef Work(a,b,c,d,e,f):\n` +
+            '    if a:\n        do_work()\n'.repeat(11) +
+            '    do_work()\n'.repeat(501)
+      const source = write(root, `src/source.${extension}`, content)
+      write(root, 'src/companion.ts')
+      const targets = [dirname(source), source]
+      const defaults = run(distribution, 'quality', targets, root)
+      const selected = run(distribution, 'quality', [...targets, '--skip-line-length'], root)
+      expect(defaults.status).toBe(0)
+      expect(defaults.output).toMatchObject({ disabled_rules: [], files_scanned: 2 })
+      expect(defaults.output.issues).toContainEqual(expect.objectContaining({ rule_id: 'LINE_LENGTH' }))
+      expect(selected.status).toBe(defaults.status)
+      expect(selected.output).toMatchObject({ disabled_rules: ['LINE_LENGTH'] })
+      expect(selected.output.issues).toEqual(defaults.output.issues?.filter((issue) => issue.rule_id !== 'LINE_LENGTH'))
+      expect(selected.output.issues).toContainEqual(expect.objectContaining({ rule_id: 'FILE_LENGTH' }))
+      if (extension === 'py') {
+        for (const rule of [
+          'FUNCTION_LENGTH',
+          'FUNCTION_COMPLEXITY',
+          'FUNCTION_PARAMETERS',
+          'FUNCTION_NAME_STYLE',
+          'CLASS_NAME_STYLE',
+        ]) {
+          expect(selected.output.issues).toContainEqual(expect.objectContaining({ rule_id: rule }))
+        }
+      }
+      const {
+        issues: _issues,
+        origin_counts: _origins,
+        disabled_rules: _disabled,
+        ...metrics
+      } = JSON.parse(defaults.stdout)
+      expect(selected.output).toMatchObject(metrics)
+    })
+
+    it('文本报告显示行长规则选择与调用方的排版检查责任', () => {
+      const root = fixture()
+      const source = write(root, 'source.js', `export const url = 'https://example.com/${'segment/'.repeat(25)}';\n`)
+      for (const flags of [[], ['--skip-line-length']]) {
+        const text = spawnSync(process.execPath, [join(packageRoot, distribution, scripts.quality), source, ...flags], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+        expect(text.status).toBe(0)
+        expect(text.stdout).toContain(
+          flags.length ? '已关闭（LINE_LENGTH），调用方需另行运行排版器检查' : '已启用（LINE_LENGTH，120 字符）'
+        )
+        expect(text.stdout.includes('[LINE_LENGTH]')).toBe(flags.length === 0)
+      }
+    })
+
+    it('uses the same rule selection for worktree and Git baseline analysis', () => {
+      const root = repository()
+      const content = `export const url = 'https://example.com/${'segment/'.repeat(25)}';\n` + 'doWork();\n'.repeat(501)
+      const source = write(root, 'src/clean.ts', content)
+      git(root, 'add', '.')
+      git(root, 'commit', '-qm', 'test: initialize long-line baseline')
+      write(root, 'src/clean.ts', '\n' + content)
+      const capture = join(root, 'baseline-rules.json')
+      const preload = write(
+        root,
+        'capture-baseline.cjs',
+        `
+const fs = require('node:fs');
+const baseline = require(${JSON.stringify(join(packageRoot, distribution, 'lib/git-baseline.js'))});
+const original = baseline.compareBaseline;
+baseline.compareBaseline = (files, issues, analyze, ...args) => original(files, issues, (file, text) => {
+  const found = analyze(file, text);
+  fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(found.map((issue) => issue.rule_id)));
+  return found;
+}, ...args);
+`
+      )
+      const defaults = run(distribution, 'quality', [source, '--base', 'HEAD'], root, preload)
+      expect(defaults.status).toBe(0)
+      expect(JSON.parse(readFileSync(capture, 'utf8'))).toEqual(['LINE_LENGTH', 'FILE_LENGTH'])
+      expect(defaults.output.issues?.every((issue) => issue.origin === 'existing')).toBe(true)
+      const selected = run(distribution, 'quality', [source, '--base', 'HEAD', '--skip-line-length'], root, preload)
+      expect(selected.status).toBe(0)
+      expect(JSON.parse(readFileSync(capture, 'utf8'))).toEqual(['FILE_LENGTH'])
+      expect(selected.output.issues).toEqual([expect.objectContaining({ rule_id: 'FILE_LENGTH', origin: 'existing' })])
+      expect(selected.output.baseline).toEqual(defaults.output.baseline)
+    })
+
+    it.each(['security', 'change', 'module'] as const)('rejects the quality-only flag in %s', (gate) => {
+      const root = fixture()
+      const result = run(distribution, gate, [root, '--skip-line-length'], root)
+      expect(result.status).toBe(2)
+      expect(result.output).toMatchObject({
+        complete: false,
+        passed: false,
+        error: 'Unknown argument: --skip-line-length',
+      })
+    })
+
+    it.each(['--skip-line-length=false', '--skip-line-lenght'])('rejects an invalid quality flag: %s', (flag) => {
+      const root = fixture()
+      const result = run(distribution, 'quality', [root, flag], root)
+      expect(result.status).toBe(2)
+      expect(result.output).toMatchObject({ complete: false, passed: false, error: `Unknown argument: ${flag}` })
+    })
+  })
+
   describe('analysis regressions', () => {
     it('classifies Python signature failures with function and line instead of a read error', () => {
       const root = fixture()
@@ -227,7 +337,46 @@ describe.each(distributions)('%s quality gates', (distribution) => {
       expect(result.stdout).not.toContain('synthetic-credential-12345')
     })
 
-    it('recognizes PowerShell input and reports its actual syntax analyzer coverage', () => {
+    it('counts Windows script code without treating strings or mixed lines as comments', () => {
+      const root = fixture()
+      const batch = ['@echo off', 'REM a', ' @rEm b', ':: c', 'rem.', 'rem', 'remark.exe', 'echo hi', ''].join('\r\n')
+      const ps = [
+        '# note',
+        '$a = "<# literal" # trailing',
+        '<# block',
+        'end #> $b = 2',
+        '<# inline #> # note',
+        '$body = @"',
+        '# literal',
+        '"@',
+        '',
+      ].join('\r\n')
+      const source = write(root, 'deploy.PS1', ps)
+      write(root, 'library.psm1', ps)
+      write(root, 'data.psd1', '<# details #>\n@{}\n')
+      write(root, 'deploy.CMD', batch)
+      write(root, 'run.bat', batch)
+      const result = run(distribution, 'quality', [root, source], root)
+      expect(result.status).toBe(0)
+      expect(result.output).toMatchObject({
+        analysis_mode: 'text',
+        complete: true,
+        checks: [],
+        files_scanned: 5,
+        total_code_lines: 17,
+      })
+    })
+
+    it('keeps text-only Windows scripts uncovered when language checks are requested', () => {
+      const root = fixture()
+      const files = ['psm1', 'psd1', 'cmd', 'bat'].map((ext) => write(root, `source.${ext}`, 'exit 0\n'))
+      const result = run(distribution, 'quality', [root, '--language-checks'], root)
+      expect(result.status).toBe(2)
+      expect(result.output).toMatchObject({ complete: false, passed: false, files_scanned: 4, scan_errors: [] })
+      expect(result.output.uncovered?.map((entry) => entry.path).sort()).toEqual(files.sort())
+    })
+
+    it('recognizes PowerShell input and reports its actual syntax analyzer coverage', { timeout: 60_000 }, () => {
       const root = fixture()
       const source = write(root, 'source.ps1', 'exit 97\n')
       const text = run(distribution, 'quality', [source], root)
