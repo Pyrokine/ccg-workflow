@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -169,6 +170,29 @@ func TestParseAntigravityStream_ReportsFailure(t *testing.T) {
 	}
 	if failure != "authentication failed or timed out" {
 		t.Fatalf("failure = %q", failure)
+	}
+}
+
+func TestParseAntigravityStream_ReportsDeniedActions(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, errorText, response, want string
+	}{
+		{"empty response", "SUCCESS", "", "", "permission denied in headless mode: read_file, write_file"},
+		{"partial response", "SUCCESS", "", "partial text", "permission denied in headless mode: read_file, write_file"},
+		{"explicit error", "ERROR", "quota exhausted", "", "quota exhausted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf(
+				`{"event":"result","result":{"conversation_id":"denied-id",`+
+					`"status":%q,"error":%q,"response":%q,`+
+					`"denied_actions":[{"action":"read_file"},{"action":"write_file"}]}}`,
+				tc.status, tc.errorText, tc.response,
+			)
+			message, id, failure := parseAntigravityStream(strings.NewReader(input), agyStreamHandlers{})
+			if message != tc.response || id != "denied-id" || failure != tc.want {
+				t.Fatalf("result = (%q, %q, %q), want (%q, denied-id, %q)", message, id, failure, tc.response, tc.want)
+			}
+		})
 	}
 }
 

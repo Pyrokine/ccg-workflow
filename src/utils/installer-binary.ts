@@ -1,6 +1,8 @@
 import ansis from 'ansis'
 import fs from 'fs-extra'
-import { rename } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'pathe'
 import type { InstallContext } from './installer-context'
 
@@ -13,80 +15,148 @@ const EXPECTED_BINARY_VERSION = '5.16.0-aug.2'
 
 const GITHUB_REPO = 'Pyrokine/ccg-workflow'
 const RELEASE_TAG = 'preset'
-const BINARY_SOURCE = {
-  name: 'GitHub Release',
-  url: `https://github.com/${GITHUB_REPO}/releases/download/${RELEASE_TAG}`,
-  timeoutMs: 120_000,
-}
+const RELEASE_URL = `https://github.com/${GITHUB_REPO}/releases/download/${RELEASE_TAG}`
+const WRAPPER_NAME = process.platform === 'win32' ? 'codeagent-wrapper.exe' : 'codeagent-wrapper'
+const MAX_METADATA_BYTES = 64 * 1024
 
-/**
- * Download binary from a single URL with retry.
- * Uses curl for proxy support (reads HTTPS_PROXY / ALL_PROXY env vars automatically).
- * Falls back to Node.js fetch if curl is unavailable.
- */
-async function downloadFromUrl(url: string, destPath: string, timeoutMs: number, maxAttempts = 2): Promise<boolean> {
-  const timeoutSec = Math.ceil(timeoutMs / 1000)
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      // Prefer curl — auto-reads HTTPS_PROXY / ALL_PROXY for proxy support
-      const { execSync } = await import('node:child_process')
-      execSync(`curl -fsSL --max-time ${timeoutSec} -o "${destPath}" "${url}"`, {
-        stdio: 'pipe',
-        timeout: timeoutMs + 5000,
-      })
-
-      if (process.platform !== 'win32') {
-        await fs.chmod(destPath, 0o755)
+async function fetchFile(url: string, destPath: string, timeoutMs: number, maxBytes?: number): Promise<number> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+  const body = response.body
+  if (response.url && !response.url.startsWith('https://')) {
+    await body?.cancel()
+    throw new Error('Expected an HTTPS release download')
+  }
+  if (response.status !== 200 || !body) {
+    await body?.cancel()
+    if (response.status === 404) {
+      return 404
+    }
+    throw new Error(`HTTP ${response.status} or empty response from ${url}`)
+  }
+  async function* chunks(stream: AsyncIterable<Uint8Array>) {
+    let bytes = 0
+    for await (const chunk of stream) {
+      bytes += chunk.length
+      if (maxBytes && bytes > maxBytes) {
+        throw new Error(`Release metadata exceeds ${maxBytes} bytes`)
       }
-      return true
-    } catch {
-      // curl failed — try Node.js fetch as fallback (no proxy support)
-      try {
-        const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-        const response = await fetch(url, { redirect: 'follow', signal: controller.signal })
-        if (!response.ok) {
-          clearTimeout(timer)
-          if (attempt < maxAttempts) {
-            await new Promise((resolve) => setTimeout(resolve, attempt * 2000))
-            continue
-          }
-          return false
-        }
-
-        const buffer = Buffer.from(await response.arrayBuffer())
-        clearTimeout(timer)
-
-        await fs.writeFile(destPath, buffer)
-        if (process.platform !== 'win32') {
-          await fs.chmod(destPath, 0o755)
-        }
-        return true
-      } catch {
-        if (attempt < maxAttempts) {
-          await new Promise((resolve) => setTimeout(resolve, attempt * 2000))
-          continue
-        }
-        return false
-      }
+      yield chunk
     }
   }
-  return false
+  await writeFile(destPath, chunks(body))
+  return 200
+}
+
+async function downloadFromUrl(url: string, destPath: string, timeoutMs: number, maxBytes?: number): Promise<number> {
+  // curl 支持系统代理，参数数组保留安装路径中的空格和特殊字符
+  const args = ['-q', '-sSL', '--proto', '=https', '--max-time', String(Math.ceil(timeoutMs / 1000))]
+  if (maxBytes) {
+    args.push('--max-filesize', String(maxBytes))
+  }
+  args.push('-o', destPath, '-w', '%{http_code}', url)
+  for (let attempt = 1; ; attempt++) {
+    let status: number
+    try {
+      status = Number(execFileSync('curl', args, { stdio: 'pipe', timeout: timeoutMs + 5000 }))
+    } catch {
+      status = 0
+    }
+    if (status === 200 || status === 404) {
+      return status
+    }
+    console.warn(`curl could not download ${url}; retrying with Node.js`)
+    try {
+      return await fetchFile(url, destPath, timeoutMs, maxBytes)
+    } catch (error) {
+      if (attempt >= 2) {
+        throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+  }
+}
+
+async function releaseMetadata(url: string, path: string): Promise<string | undefined> {
+  if ((await downloadFromUrl(url, path, 20_000, MAX_METADATA_BYTES)) === 404) {
+    return undefined
+  }
+  if ((await fs.stat(path)).size > MAX_METADATA_BYTES) {
+    throw new Error(`Release metadata exceeds ${MAX_METADATA_BYTES} bytes`)
+  }
+  return fs.readFile(path, 'utf8')
+}
+
+// 旧版 preset 没有清单，使用 GitHub 为同一发布文件记录的摘要
+async function githubAssetChecksum(binaryName: string, path: string): Promise<string> {
+  const url = `https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${RELEASE_TAG}`
+  const metadata = await releaseMetadata(url, path)
+  if (!metadata) {
+    throw new Error('GitHub release metadata unavailable')
+  }
+  const assets = JSON.parse(metadata)?.assets
+  if (!Array.isArray(assets)) {
+    throw new Error('Invalid GitHub release metadata')
+  }
+  const matches = assets.filter((asset) => asset?.name === binaryName)
+  const digest = matches[0]?.digest
+  if (matches.length !== 1 || typeof digest !== 'string' || !/^sha256:[0-9a-f]{64}$/i.test(digest)) {
+    throw new Error(`Missing or invalid GitHub SHA-256 digest for ${binaryName}`)
+  }
+  console.warn(`SHA256SUMS not published; verifying ${binaryName} against the GitHub asset digest`)
+  return digest.slice(7).toLowerCase()
+}
+
+async function expectedChecksum(binaryName: string, directory: string): Promise<string> {
+  const path = join(directory, 'SHA256SUMS')
+  const manifest = await releaseMetadata(`${RELEASE_URL}/SHA256SUMS`, path)
+  if (manifest === undefined) {
+    return githubAssetChecksum(binaryName, path)
+  }
+  const lines = manifest.split(/\r?\n/)
+  let expected = ''
+  for (const line of lines) {
+    if (!line) {
+      continue
+    }
+    const match = /^([0-9a-f]{64}) [ *](\S+)$/i.exec(line)
+    if (!match || (match[2] === binaryName && expected)) {
+      throw new Error('Invalid or ambiguous SHA256SUMS')
+    }
+    if (match[2] === binaryName) {
+      expected = match[1].toLowerCase()
+    }
+  }
+  if (!expected) {
+    throw new Error(`SHA256SUMS has no entry for ${binaryName}`)
+  }
+  return expected
 }
 
 /** Download codeagent-wrapper binary from the fork GitHub Release. */
-async function downloadBinaryFromRelease(binaryName: string, destPath: string): Promise<boolean> {
-  const url = `${BINARY_SOURCE.url}/${binaryName}`
-  return downloadFromUrl(url, destPath, BINARY_SOURCE.timeoutMs)
+async function downloadBinaryFromRelease(binaryName: string, directory: string): Promise<string> {
+  const expected = await expectedChecksum(binaryName, directory)
+  const path = join(directory, WRAPPER_NAME)
+  if ((await downloadFromUrl(`${RELEASE_URL}/${binaryName}`, path, 120_000)) !== 200) {
+    throw new Error(`GitHub Release has no binary: ${binaryName}`)
+  }
+  const hash = createHash('sha256')
+  for await (const chunk of fs.createReadStream(path)) {
+    hash.update(chunk)
+  }
+  if (hash.digest('hex') !== expected) {
+    throw new Error(`SHA-256 mismatch for ${binaryName}`)
+  }
+  if (process.platform !== 'win32') {
+    await fs.chmod(path, 0o755)
+  }
+  return path
 }
 
 /** Resolve platform-specific binary name. Returns null for unsupported platforms. */
 function getBinaryName(): string | null {
   const osMap: Record<string, string> = { darwin: 'darwin', linux: 'linux', win32: 'windows' }
   const os = osMap[process.platform]
-  if (!os) {
+  if (!os || (process.arch !== 'arm64' && process.arch !== 'x64')) {
     return null
   }
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -94,145 +164,71 @@ function getBinaryName(): string | null {
   return `codeagent-wrapper-${os}-${arch}${ext}`
 }
 
-/**
- * Check if codeagent-wrapper binary exists and is functional.
- * Returns true if the binary passes `--version` check.
- */
+function binaryVersion(binaryPath: string): string | undefined {
+  try {
+    const output = execFileSync(binaryPath, ['--version'], { stdio: 'pipe', timeout: 10_000 }).toString().trim()
+    return output.replace(/^.*version\s*/, '')
+  } catch {
+    return undefined
+  }
+}
+
+/** Check if the installed wrapper can run --version. */
 export async function verifyBinary(installDir: string): Promise<boolean> {
-  const binDir = join(installDir, 'bin')
-  const wrapperName = process.platform === 'win32' ? 'codeagent-wrapper.exe' : 'codeagent-wrapper'
-  const wrapperPath = join(binDir, wrapperName)
-
-  if (!(await fs.pathExists(wrapperPath))) {
-    return false
-  }
-
-  try {
-    const { execSync } = await import('node:child_process')
-    execSync(`"${wrapperPath}" --version`, { stdio: 'pipe' })
-    return true
-  } catch {
-    return false
-  }
+  return binaryVersion(join(installDir, 'bin', WRAPPER_NAME)) !== undefined
 }
 
-async function verifyBinaryFileVersion(binaryPath: string): Promise<boolean> {
-  try {
-    const { execFileSync } = await import('node:child_process')
-    const output = execFileSync(binaryPath, ['--version'], { stdio: 'pipe' }).toString().trim()
-    const version = output.replace(/^.*version\s*/, '')
-    return version === EXPECTED_BINARY_VERSION
-  } catch {
-    return false
-  }
-}
-
-/**
- * Check if installed binary version matches expected version.
- * Returns true if version matches, false if outdated or unreadable.
- */
+/** Check if the installed binary version matches the expected version. */
 export async function verifyBinaryVersion(installDir: string): Promise<boolean> {
-  const binDir = join(installDir, 'bin')
-  const wrapperName = process.platform === 'win32' ? 'codeagent-wrapper.exe' : 'codeagent-wrapper'
-  return verifyBinaryFileVersion(join(binDir, wrapperName))
+  return binaryVersion(join(installDir, 'bin', WRAPPER_NAME)) === EXPECTED_BINARY_VERSION
 }
 
-/**
- * Show prominent red-box warning when codeagent-wrapper binary download failed.
- * Used by both init and update flows to provide manual fix instructions.
- */
+/** Show recovery instructions for init and update. */
 export function showBinaryDownloadWarning(binDir: string): void {
-  const binaryExt = process.platform === 'win32' ? '.exe' : ''
-  const platformLabel =
-    process.platform === 'darwin'
-      ? process.arch === 'arm64'
-        ? 'darwin-arm64'
-        : 'darwin-amd64'
-      : process.platform === 'linux'
-        ? process.arch === 'arm64'
-          ? 'linux-arm64'
-          : 'linux-amd64'
-        : process.arch === 'arm64'
-          ? 'windows-arm64'
-          : 'windows-amd64'
-  const binaryFileName = `codeagent-wrapper-${platformLabel}${binaryExt}`
-  const destFileName = `codeagent-wrapper${binaryExt}`
-  const releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${RELEASE_TAG}`
-
-  console.log()
-  console.log(ansis.red.bold(`  ╔════════════════════════════════════════════════════════════╗`))
-  console.log(ansis.red.bold(`  ║  ⚠  codeagent-wrapper 下载失败                            ║`))
-  console.log(ansis.red.bold(`  ║     Binary download failed (network issue)                 ║`))
-  console.log(ansis.red.bold(`  ╚════════════════════════════════════════════════════════════╝`))
-  console.log()
-  console.log(ansis.yellow(`  多模型协作命令 (/ccg:workflow, /ccg:plan 等) 需要此文件才能工作`))
-  console.log(ansis.yellow(`  Multi-model commands require this binary to work.`))
-  console.log()
-  console.log(ansis.cyan(`  手动修复 / Manual fix:`))
-  console.log()
-  console.log(ansis.white(`    1. 下载 / Download:`))
-  console.log(ansis.cyan(`       ${releaseUrl}`))
-  console.log(ansis.gray(`       → 找到 ${ansis.white(binaryFileName)} 并下载`))
-  console.log()
-  console.log(ansis.white(`    2. 放到 / Place at:`))
-  const displayPath =
-    process.platform === 'win32' ? `${binDir.replace(/\//g, '\\')}\\${destFileName}` : `${binDir}/${destFileName}`
-  console.log(ansis.cyan(`       ${displayPath}`))
-  console.log()
-  if (process.platform !== 'win32') {
-    console.log(ansis.white(`    3. 加权限 / Make executable:`))
-    console.log(ansis.cyan(`       chmod +x "${binDir}/${destFileName}"`))
-    console.log()
+  const binaryName = getBinaryName()
+  console.log(ansis.red.bold('  ⚠ codeagent-wrapper 安装或校验失败 / Installation or verification failed'))
+  console.log(ansis.yellow('  使用多模型命令前请检查 wrapper / Check the wrapper before using multi-model commands'))
+  if (!binaryName) {
+    console.log(ansis.red(`  Unsupported platform: ${process.platform}/${process.arch}`))
+    return
   }
-  console.log(ansis.white(`    或重新安装 / Or re-install:`))
-  console.log(ansis.cyan(`       npx ccg-workflow@latest`))
-  console.log()
+  console.log(ansis.cyan(`  https://github.com/${GITHUB_REPO}/releases/tag/${RELEASE_TAG}`))
+  console.log(ansis.white(`  下载并校验 / Download and verify: ${binaryName} (SHA256SUMS)`))
+  console.log(ansis.white(`  校验通过后安装到 / Install after verification: ${join(binDir, WRAPPER_NAME)}`))
+  if (process.platform !== 'win32') {
+    console.log(ansis.white('  设置可执行权限 / Make the file executable (chmod +x)'))
+  }
 }
 
-/**
- * Download and install codeagent-wrapper binary for current platform.
- * Skips download if binary already exists and passes `--version` check.
- */
+/** Download only when the installed wrapper is missing or outdated. */
 export async function installBinaryFile(ctx: InstallContext): Promise<void> {
   const binDir = join(ctx.installDir, 'bin')
-  const wrapperName = process.platform === 'win32' ? 'codeagent-wrapper.exe' : 'codeagent-wrapper'
-  const destBinary = join(binDir, wrapperName)
-  const tempBinary = join(binDir, `.${wrapperName}.${process.pid}.${Date.now()}.download`)
-
+  const destBinary = join(binDir, WRAPPER_NAME)
+  let directory: string | undefined
   try {
-    await fs.ensureDir(binDir)
-
-    const binaryName = getBinaryName()
-    if (!binaryName) {
-      ctx.result.errors.push(`Unsupported platform: ${process.platform}`)
-      return
+    if (binaryVersion(destBinary) === EXPECTED_BINARY_VERSION) {
+      ctx.result.binChecksum = 'unverified'
+    } else {
+      const binaryName = getBinaryName()
+      if (!binaryName) {
+        throw new Error(`Unsupported platform: ${process.platform}/${process.arch}`)
+      }
+      await fs.ensureDir(binDir)
+      directory = await fs.mkdtemp(join(binDir, '.wrapper-'))
+      const tempBinary = await downloadBinaryFromRelease(binaryName, directory)
+      if (binaryVersion(tempBinary) !== EXPECTED_BINARY_VERSION) {
+        throw new Error(`Binary verification failed: expected codeagent-wrapper ${EXPECTED_BINARY_VERSION}`)
+      }
+      await rename(tempBinary, destBinary)
+      ctx.result.binChecksum = 'verified'
     }
-
-    if (await verifyBinaryFileVersion(destBinary)) {
-      ctx.result.binPath = binDir
-      ctx.result.binInstalled = true
-      return
-    }
-
-    if (!(await downloadBinaryFromRelease(binaryName, tempBinary))) {
-      ctx.result.errors.push(
-        `Failed to download binary: ${binaryName} from GitHub Release (after 3 attempts). ` +
-          `Check network or visit https://github.com/${GITHUB_REPO}/releases/tag/${RELEASE_TAG}`
-      )
-      return
-    }
-
-    if (!(await verifyBinaryFileVersion(tempBinary))) {
-      ctx.result.errors.push(`Binary verification failed: expected codeagent-wrapper ${EXPECTED_BINARY_VERSION}`)
-      return
-    }
-
-    await rename(tempBinary, destBinary)
     ctx.result.binPath = binDir
     ctx.result.binInstalled = true
   } catch (error) {
     ctx.result.errors.push(`Failed to install codeagent-wrapper (non-blocking): ${error}`)
   } finally {
-    await fs.remove(tempBinary).catch(() => undefined)
+    if (directory) {
+      await fs.remove(directory).catch((error) => ctx.result.errors.push(`Wrapper cleanup failed: ${error}`))
+    }
   }
 }

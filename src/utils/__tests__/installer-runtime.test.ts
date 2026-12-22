@@ -144,6 +144,7 @@ describe('installWorkflows — binary installation', () => {
     })
 
     expect(result.binInstalled).toBe(true)
+    expect(result.binChecksum).toBe('unverified')
     expect(result.binPath).toBeTruthy()
     expect(fs.existsSync(join(result.binPath!, binaryName))).toBe(true)
   })

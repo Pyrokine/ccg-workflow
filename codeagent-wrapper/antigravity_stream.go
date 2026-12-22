@@ -22,6 +22,10 @@ type agyEvent struct {
 		Status         string `json:"status"`
 		Response       string `json:"response"`
 		Error          string `json:"error"`
+		// 无头模式的权限拒绝仍可返回 SUCCESS，具体动作由该字段提供
+		DeniedActions []struct {
+			Action string `json:"action"`
+		} `json:"denied_actions"`
 	} `json:"result"`
 }
 
@@ -102,6 +106,13 @@ func parseAntigravityStream(r io.Reader, h agyStreamHandlers) (message, conversa
 			setID(ev.Result.ConversationID)
 			response = ev.Result.Response
 			failure = agyFailure(ev.Result.Status, ev.Result.Error)
+			if failure == "" && len(ev.Result.DeniedActions) > 0 {
+				denied := make([]string, 0, len(ev.Result.DeniedActions))
+				for _, action := range ev.Result.DeniedActions {
+					denied = append(denied, action.Action)
+				}
+				failure = "permission denied in headless mode: " + strings.Join(denied, ", ")
+			}
 			if suffix, ok := strings.CutPrefix(response, deltas.String()); ok && suffix != "" {
 				emit(suffix)
 			}

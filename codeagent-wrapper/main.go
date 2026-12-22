@@ -365,11 +365,19 @@ func run() (exitCode int) {
 				}
 			}
 
+			workDir := defaultWorkdir
+			if len(extras) > 0 && extras[0] == "-" {
+				extras = extras[1:]
+				if len(extras) == 1 && extras[0] != "" && !strings.HasPrefix(extras[0], "-") {
+					workDir = extras[0]
+					extras = nil
+				}
+			}
 			if len(extras) > 0 {
 				if _, err := fmt.Fprintln(
 					os.Stderr,
 					"ERROR: --parallel reads task configuration from stdin; "+
-						"only recognized wrapper flags may be supplied.",
+						"the only supported positional arguments are - [workdir].",
 				); err != nil {
 					logWarn("I/O operation failed: " + err.Error())
 				}
@@ -409,7 +417,7 @@ func run() (exitCode int) {
 				return 1
 			}
 
-			cfg, err := parseParallelConfig(data)
+			cfg, err := parseParallelConfig(data, workDir)
 			if err != nil {
 				if _, err := fmt.Fprintf(os.Stderr, "ERROR: %v\n", err); err != nil {
 					logWarn("I/O operation failed: " + err.Error())
@@ -771,6 +779,7 @@ Usage:
     %[1]s resume <session_id> "task" [workdir]
     %[1]s resume <session_id> - [workdir]
     %[1]s --parallel               Run tasks in parallel (config from stdin)
+    %[1]s --parallel - [workdir]   Set the default directory for tasks without a workdir: entry
     %[1]s --parallel --full-output Run tasks in parallel with full output (legacy)
     %[1]s --version
     %[1]s --help

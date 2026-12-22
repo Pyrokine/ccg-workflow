@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,12 +44,16 @@ jobs:
             IFS=':' read -r os arch ext <<< "$target"
             output="codeagent-wrapper-${os}-${arch}${ext}"
             echo "::group::Building ${output}"
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -ldflags="-s -w" -o "../artifacts/${output}" .
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "../artifacts/${output}" .
             echo "::endgroup::"
           done
 
           echo "### Build artifacts" >> $GITHUB_STEP_SUMMARY
           ls -lh ../artifacts/ | awk 'NR>1{printf "- `%s` (%s)\n", $NF, $5}' >> $GITHUB_STEP_SUMMARY
+
+      - name: Generate checksums
+        working-directory: artifacts
+        run: sha256sum codeagent-wrapper-* > SHA256SUMS
 
       - name: Delete existing preset release
         run: gh release delete preset --yes --cleanup-tag 2>/dev/null || true
@@ -63,7 +68,7 @@ jobs:
           name: 'Pre-built Binaries (codeagent-wrapper)'
           body: |
             Pre-compiled `codeagent-wrapper` binaries for all supported platforms.
-            Automatically downloaded by the repository installer.
+            The installer checks each download against `SHA256SUMS` before running the wrapper.
 
             | File | Platform | Architecture |
             |------|----------|-------------|

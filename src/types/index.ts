@@ -115,6 +115,7 @@ export interface InstallResult {
   configPath: string
   binPath?: string
   binInstalled?: boolean
+  binChecksum?: 'verified' | 'unverified'
   backupPath?: string
   backedUpFiles?: string[]
 }

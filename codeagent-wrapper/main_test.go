@@ -1382,7 +1382,7 @@ dependencies: task-0
 ---CONTENT---
 do something`
 
-	cfg, err := parseParallelConfig([]byte(input))
+	cfg, err := parseParallelConfig([]byte(input), defaultWorkdir)
 	if err != nil {
 		t.Fatalf("parseParallelConfig() unexpected error: %v", err)
 	}
@@ -1405,7 +1405,7 @@ session_id: sess-123
 ---CONTENT---
 do something`
 
-	cfg, err := parseParallelConfig([]byte(input))
+	cfg, err := parseParallelConfig([]byte(input), defaultWorkdir)
 	if err != nil {
 		t.Fatalf("parseParallelConfig() unexpected error: %v", err)
 	}
@@ -1428,13 +1428,13 @@ session_id:
 ---CONTENT---
 do something`
 
-	if _, err := parseParallelConfig([]byte(input)); err == nil {
+	if _, err := parseParallelConfig([]byte(input), defaultWorkdir); err == nil {
 		t.Fatalf("expected error for empty session_id, got nil")
 	}
 }
 
 func TestParallelParseConfig_InvalidFormat(t *testing.T) {
-	if _, err := parseParallelConfig([]byte("invalid format")); err == nil {
+	if _, err := parseParallelConfig([]byte("invalid format"), defaultWorkdir); err == nil {
 		t.Fatalf("expected error for invalid format, got nil")
 	}
 }
@@ -1444,7 +1444,7 @@ func TestParallelParseConfig_EmptyTasks(t *testing.T) {
 id: empty
 ---CONTENT---
 `
-	if _, err := parseParallelConfig([]byte(input)); err == nil {
+	if _, err := parseParallelConfig([]byte(input), defaultWorkdir); err == nil {
 		t.Fatalf("expected error for empty tasks array, got nil")
 	}
 }
@@ -1453,7 +1453,7 @@ func TestParallelParseConfig_MissingID(t *testing.T) {
 	input := `---TASK---
 ---CONTENT---
 do something`
-	if _, err := parseParallelConfig([]byte(input)); err == nil {
+	if _, err := parseParallelConfig([]byte(input), defaultWorkdir); err == nil {
 		t.Fatalf("expected error for missing id, got nil")
 	}
 }
@@ -1463,7 +1463,7 @@ func TestParallelParseConfig_MissingTask(t *testing.T) {
 id: task-1
 ---CONTENT---
 `
-	if _, err := parseParallelConfig([]byte(input)); err == nil {
+	if _, err := parseParallelConfig([]byte(input), defaultWorkdir); err == nil {
 		t.Fatalf("expected error for missing task, got nil")
 	}
 }
@@ -1477,7 +1477,7 @@ one
 id: dup
 ---CONTENT---
 two`
-	if _, err := parseParallelConfig([]byte(input)); err == nil {
+	if _, err := parseParallelConfig([]byte(input), defaultWorkdir); err == nil {
 		t.Fatalf("expected error for duplicate id, got nil")
 	}
 }
@@ -1494,7 +1494,7 @@ dependencies: T1
 ---CONTENT---
 code with special chars: $var "quotes"`
 
-	cfg, err := parseParallelConfig([]byte(input))
+	cfg, err := parseParallelConfig([]byte(input), defaultWorkdir)
 	if err != nil {
 		t.Fatalf("parseParallelConfig() error = %v", err)
 	}
@@ -3366,8 +3366,16 @@ review with grok
 ---TASK---
 id: kimi-task
 backend: kimi
+workdir: .
 ---CONTENT---
-review with kimi`,
+review with kimi
+
+---TASK---
+id: opencode-task
+backend: opencode
+workdir: task-dir
+---CONTENT---
+review with opencode`,
 	)
 	os.Args = []string{
 		"codeagent-wrapper",
@@ -3382,6 +3390,8 @@ review with kimi`,
 		"kimi-code",
 		"--opencode-model",
 		"anthropic/claude-opus-5",
+		"-",
+		"default dir",
 	}
 
 	if code := run(); code != 0 {
@@ -3391,7 +3401,12 @@ review with kimi`,
 	mu.Lock()
 	grokTask, grokOK := seen["grok-task"]
 	kimiTask, kimiOK := seen["kimi-task"]
+	opencodeTask := seen["opencode-task"]
 	mu.Unlock()
+
+	if grokTask.WorkDir != "default dir" || kimiTask.WorkDir != "." || opencodeTask.WorkDir != "task-dir" {
+		t.Fatalf("workdirs: grok=%q kimi=%q opencode=%q", grokTask.WorkDir, kimiTask.WorkDir, opencodeTask.WorkDir)
+	}
 
 	if !grokOK || grokTask.Backend != "grok" || grokTask.GrokModel != "grok-4.5" ||
 		grokTask.KimiModel != "kimi-code" || grokTask.OpencodeModel != "anthropic/claude-opus-5" ||
@@ -3404,6 +3419,27 @@ review with kimi`,
 		!kimiTask.Progress ||
 		!kimiTask.WithMCP {
 		t.Fatalf("kimi task = %+v", kimiTask)
+	}
+}
+
+func TestParallelStdinMarker(t *testing.T) {
+	defer resetTestHooks()
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	cleanupLogsFn = func() (cleanupStats, error) { return cleanupStats{}, nil }
+	runCodexTaskFn = func(task taskSpec, _ int) taskResult {
+		if task.WorkDir != defaultWorkdir {
+			t.Errorf("workdir = %q, want %q", task.WorkDir, defaultWorkdir)
+		}
+		return taskResult{TaskID: task.ID, Message: "ok"}
+	}
+	for _, args := range [][]string{{"-"}, {"dir"}, {"-", "-"}, {"-", "--unknown"}, {"-", "dir", "extra"}} {
+		os.Args = append([]string{"codeagent-wrapper", "--parallel"}, args...)
+		stdinReader = strings.NewReader("---TASK---\nid: task\n---CONTENT---\nreview")
+		wantSuccess := len(args) == 1 && args[0] == "-"
+		if code := run(); (code == 0) != wantSuccess {
+			t.Errorf("--parallel %v exit = %d, want success = %t", args, code, wantSuccess)
+		}
 	}
 }
 

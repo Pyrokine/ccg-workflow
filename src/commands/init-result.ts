@@ -90,7 +90,8 @@ async function showBinaryInstallation(state: InitState, result: InstallResult): 
   if (result.binInstalled && result.binPath) {
     console.log()
     console.log(ansis.cyan(`  ${i18n.t('init:installedBinary')}`))
-    console.log(`    ${ansis.green('✓')} codeagent-wrapper ${ansis.gray(`→ ${result.binPath}`)}`)
+    const verification = result.binChecksum === 'verified' ? ' (SHA-256 verified)' : ''
+    console.log(`    ${ansis.green('✓')} codeagent-wrapper${verification} ${ansis.gray(`→ ${result.binPath}`)}`)
 
     const platform = process.platform
 

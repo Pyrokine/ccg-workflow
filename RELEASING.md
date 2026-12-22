@@ -35,8 +35,8 @@ Each package release uses one annotated tag named `vX.Y.Z-aug.N`. It points to t
 `package.json` version is `X.Y.Z-aug.N` and has one ordinary GitHub Release with the same name. Ordinary releases
 contain source metadata only, with no wrapper binary assets.
 
-`preset` is a mutable prerelease for the six precompiled wrapper binaries. `.github/workflows/build-binaries.yml` owns
-its tag, Release, and assets. Manage `preset` exclusively through that workflow, including recovery.
+`preset` is a mutable prerelease for six precompiled wrapper binaries and their `SHA256SUMS` manifest.
+`.github/workflows/build-binaries.yml` publishes them from `main` and owns the tag, Release, and assets. Manage `preset` exclusively through that workflow, including recovery.
 
 Choose an existing previous ordinary Release tag as the comparison baseline. Review its resolved commit against the
 final candidate; exclude `preset` and unpublished version guesses. Release text must describe this version's
@@ -202,11 +202,11 @@ Local preflight, publication, and installation each have their own acceptance re
 | Object                      | Required acceptance                                                                                                                                                               | Evidence to retain                                                                                            |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | Ordinary source Release     | Public tag resolves to the final full SHA; package version, Release name/body, and source archive agree; no wrapper assets                                                        | Tag target, Release URL/body, and downloaded source metadata                                                  |
-| `preset` binaries           | All six expected assets exist; workflow source SHA, OS/architecture, and embedded wrapper version match the accepted build and installer expectation                              | Workflow run and asset identities; embedded-version checks; native `--version` output on executable platforms |
+| `preset` binaries           | All six binaries match `SHA256SUMS`; source SHA, OS/architecture and embedded version match the accepted build and installer expectation                                          | Workflow run and asset identities; embedded-version checks; native `--version` output on executable platforms |
 | Documentation site          | Deployment uses the intended SHA; public root and relevant pages return expected HTTP status and readable content; linked scripts, styles, and images load                        | Deployment URL/run, HTTP results, page content and resource checks                                            |
 | Approved local installation | Installed files and metadata match the selected source/artifacts; CLI and wrapper resolve to those files; Hook registration reaches the installed controller and changed behavior | Install paths/source, version outputs, relevant registrations, and a controlled entrypoint-to-consumer result |
 
-The six preset assets are `codeagent-wrapper-darwin-amd64`, `codeagent-wrapper-darwin-arm64`,
+Verify the six entries with `sha256sum --check SHA256SUMS` in the asset directory. The preset binaries are `codeagent-wrapper-darwin-amd64`, `codeagent-wrapper-darwin-arm64`,
 `codeagent-wrapper-linux-amd64`, `codeagent-wrapper-linux-arm64`, `codeagent-wrapper-windows-amd64.exe`, and
 `codeagent-wrapper-windows-arm64.exe`. Distinguish cross-compiled or inspected binaries from binaries executed on their
 native platform. Record unavailable native execution as `UNVERIFIED` for that coverage.

@@ -434,6 +434,213 @@ func TestExecutorHelperCoverage(t *testing.T) {
 	)
 }
 
+func TestExecutorDependencyReadiness(t *testing.T) {
+	for _, maxWorkers := range []int{0, 2} {
+		t.Run(
+			fmt.Sprintf("workers=%d", maxWorkers), func(t *testing.T) {
+				setTempDirEnv(t, t.TempDir())
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+
+				slowStarted := make(chan struct{})
+				leafStarted := make(chan struct{})
+				var mu sync.Mutex
+				starts := make(map[string]int)
+				orig := runCodexTaskFn
+				runCodexTaskFn = func(task taskSpec, timeout int) taskResult {
+					mu.Lock()
+					starts[task.ID]++
+					mu.Unlock()
+					switch task.ID {
+					case "fast":
+						select {
+						case <-slowStarted:
+						case <-task.Context.Done():
+							return cancelledTaskResult(task.ID, task.Context)
+						}
+					case "slow":
+						close(slowStarted)
+						select {
+						case <-leafStarted:
+						case <-task.Context.Done():
+							return cancelledTaskResult(task.ID, task.Context)
+						}
+					case "leaf":
+						close(leafStarted)
+					}
+					return taskResult{TaskID: task.ID}
+				}
+				t.Cleanup(func() { runCodexTaskFn = orig })
+
+				tasks := []taskSpec{
+					{ID: "fast"},
+					{ID: "slow"},
+					{ID: "child", Dependencies: []string{"fast", "fast"}},
+					{ID: "leaf", Dependencies: []string{"child"}},
+					{ID: "join", Dependencies: []string{"slow", "leaf"}},
+				}
+				layers, err := topologicalSort(tasks)
+				if err != nil {
+					t.Fatal(err)
+				}
+				results := executeConcurrentWithContext(ctx, layers, 17, maxWorkers)
+				if len(results) != len(tasks) {
+					t.Fatalf("results = %+v, want %d tasks", results, len(tasks))
+				}
+				for i, res := range results {
+					if res.ExitCode != 0 || res.Error != "" {
+						t.Fatalf("ready branch waited for unrelated slow task: %+v", results)
+					}
+					if res.TaskID != tasks[i].ID {
+						t.Fatalf("result %d = %q, want layer-ordered %q", i, res.TaskID, tasks[i].ID)
+					}
+					if starts[res.TaskID] != 1 {
+						t.Fatalf("task %s started %d times, want 1", res.TaskID, starts[res.TaskID])
+					}
+				}
+			},
+		)
+	}
+}
+
+func TestExecutorDependencyFailurePropagation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		failure taskResult
+		panics  bool
+	}{
+		{name: "backend error", failure: taskResult{ExitCode: 0, Error: "incomplete result"}},
+		{name: "timeout", failure: taskResult{ExitCode: 124, Error: "execution timeout"}},
+		{name: "panic", panics: true},
+	} {
+		t.Run(
+			test.name, func(t *testing.T) {
+				setTempDirEnv(t, t.TempDir())
+				var mu sync.Mutex
+				starts := make(map[string]int)
+				orig := runCodexTaskFn
+				runCodexTaskFn = func(task taskSpec, timeout int) taskResult {
+					mu.Lock()
+					starts[task.ID]++
+					mu.Unlock()
+					if task.ID == "fail" {
+						if test.panics {
+							panic("backend panic")
+						}
+						res := test.failure
+						res.TaskID = task.ID
+						return res
+					}
+					return taskResult{TaskID: task.ID}
+				}
+				t.Cleanup(func() { runCodexTaskFn = orig })
+
+				layers, err := topologicalSort(
+					[]taskSpec{
+						{ID: "fail"},
+						{ID: "other"},
+						{ID: "blocked", Dependencies: []string{"fail"}},
+						{ID: "independent", Dependencies: []string{"other"}},
+						{ID: "descendant", Dependencies: []string{"blocked"}},
+						{ID: "join", Dependencies: []string{"blocked", "independent"}},
+					},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				results := executeConcurrentWithContext(context.Background(), layers, 17, 2)
+				if len(results) != 6 {
+					t.Fatalf("results = %+v, want 6 tasks", results)
+				}
+				for _, res := range results {
+					switch res.TaskID {
+					case "fail":
+						if res.Error == "" || res.LogPath == "" || starts[res.TaskID] != 1 {
+							t.Fatalf("failure lost execution details: %+v", res)
+						}
+					case "other", "independent":
+						if res.ExitCode != 0 || res.Error != "" || starts[res.TaskID] != 1 {
+							t.Fatalf("independent branch failed: %+v", res)
+						}
+					default:
+						if res.ExitCode != 1 || !strings.Contains(res.Error, "failed dependencies") ||
+							res.LogPath != "" || starts[res.TaskID] != 0 {
+							t.Fatalf("failed dependency was executed or lost its failure: %+v", res)
+						}
+					}
+				}
+				if results[2].TaskID != "blocked" || results[3].TaskID != "independent" {
+					t.Fatalf("skipped results should precede executed results within a layer: %+v", results)
+				}
+			},
+		)
+	}
+}
+
+func TestExecutorQueuedDependencyCancellation(t *testing.T) {
+	for _, deadline := range []bool{false, true} {
+		t.Run(
+			fmt.Sprintf("deadline=%t", deadline), func(t *testing.T) {
+				setTempDirEnv(t, t.TempDir())
+				var ctx context.Context
+				var cancel context.CancelFunc
+				wantExitCode := 130
+				wantStarts := int64(1)
+				if deadline {
+					ctx, cancel = context.WithTimeout(context.Background(), 0)
+					wantExitCode = 124
+					wantStarts = 0
+				} else {
+					ctx, cancel = context.WithCancel(context.Background())
+				}
+				defer cancel()
+				var starts atomic.Int64
+				orig := runCodexTaskFn
+				runCodexTaskFn = func(task taskSpec, timeout int) taskResult {
+					starts.Add(1)
+					if task.ID != "active" || timeout != 17 {
+						return taskResult{TaskID: task.ID, ExitCode: 1, Error: "unexpected task or timeout"}
+					}
+					if !deadline {
+						cancel()
+					}
+					<-task.Context.Done()
+					return cancelledTaskResult(task.ID, task.Context)
+				}
+				t.Cleanup(func() { runCodexTaskFn = orig })
+
+				layers, err := topologicalSort(
+					[]taskSpec{
+						{ID: "active"},
+						{ID: "queued"},
+						{ID: "child", Dependencies: []string{"active"}},
+						{ID: "leaf", Dependencies: []string{"child"}},
+					},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				results := executeConcurrentWithContext(ctx, layers, 17, 1)
+				if len(results) != 4 || starts.Load() != wantStarts {
+					t.Fatalf("task starts = %d, want %d; results=%+v", starts.Load(), wantStarts, results)
+				}
+				for _, res := range results {
+					if res.TaskID == "active" || res.TaskID == "queued" {
+						if res.ExitCode != wantExitCode {
+							t.Fatalf("task %s exit code = %d, want %d", res.TaskID, res.ExitCode, wantExitCode)
+						}
+					} else if res.ExitCode != 1 || !strings.Contains(res.Error, "failed dependencies") {
+						t.Fatalf("cancelled dependency failure not propagated: %+v", res)
+					}
+					if res.TaskID != "active" && res.LogPath != "" {
+						t.Fatalf("unstarted task created a log: %+v", res)
+					}
+				}
+			},
+		)
+	}
+}
+
 func TestExecutorRunCodexTaskWithContext(t *testing.T) {
 	origRunner := newCommandRunner
 	origPTYRetry := runAntigravityPTYRetryFn

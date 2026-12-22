@@ -49,18 +49,22 @@ func TestAntigravityExecutor_StreamResult(t *testing.T) {
 	original := newCommandRunner
 	t.Cleanup(func() { newCommandRunner = original })
 	for _, tc := range []struct {
-		name   string
-		stream string
-		failed bool
+		name, stream, failure string
 	}{
-		{"success", agyStreamSample, false},
+		{"success", agyStreamSample, ""},
 		{
 			"error with response",
 			`{"event":"result","result":{"conversation_id":"failed-id","status":"ERROR",` +
 				`"response":"partial text","error":"quota exhausted"}}`,
-			true,
+			"quota exhausted",
 		},
-		{"oversized stream", agyStreamSample + strings.Repeat("x", 11*1024*1024), true},
+		{
+			"denied actions",
+			`{"event":"result","result":{"conversation_id":"denied-id","status":"SUCCESS",` +
+				`"response":"partial text","denied_actions":[{"action":"read_file"}]}}`,
+			"permission denied in headless mode: read_file",
+		},
+		{"oversized stream", agyStreamSample + strings.Repeat("x", 11*1024*1024), "token too long"},
 	} {
 		t.Run(
 			tc.name, func(t *testing.T) {
@@ -72,13 +76,13 @@ func TestAntigravityExecutor_StreamResult(t *testing.T) {
 						ID: "agy-stream", Task: "task", WorkDir: ".", Backend: "agy",
 					}, antigravityBackend{}, nil, false, false, 5,
 				)
-				if (result.ExitCode != 0) != tc.failed || result.SessionID == "" {
+				if (result.ExitCode != 0) != (tc.failure != "") || result.SessionID == "" {
 					t.Fatalf("result = %+v", result)
 				}
-				if tc.failed && result.Error == "" {
-					t.Fatalf("failure has no diagnostic: %+v", result)
+				if tc.failure != "" && !strings.Contains(result.Error, tc.failure) {
+					t.Fatalf("failure = %q, want %q", result.Error, tc.failure)
 				}
-				if !tc.failed && result.Message != "Found 3 bugs." {
+				if tc.failure == "" && result.Message != "Found 3 bugs." {
 					t.Fatalf("message = %q", result.Message)
 				}
 			},
@@ -193,18 +197,22 @@ func TestAntigravityPTYRetry_StreamResult(t *testing.T) {
 		t.Skip("script is unavailable")
 	}
 	for _, tc := range []struct {
-		name   string
-		stream string
-		failed bool
+		name, stream, failure string
 	}{
-		{"success", agyStreamSample, false},
+		{"success", agyStreamSample, ""},
 		{
 			"error with response",
 			`{"event":"result","result":{"conversation_id":"failed-id","status":"ERROR",` +
 				`"response":"partial text","error":"quota exhausted"}}`,
-			true,
+			"quota exhausted",
 		},
-		{"oversized stream", agyStreamSample + strings.Repeat("x", 11*1024*1024), true},
+		{
+			"denied actions",
+			`{"event":"result","result":{"conversation_id":"denied-id","status":"SUCCESS",` +
+				`"response":"partial text","denied_actions":[{"action":"read_file"}]}}`,
+			"permission denied in headless mode: read_file",
+		},
+		{"oversized stream", agyStreamSample + strings.Repeat("x", 11*1024*1024), "token too long"},
 	} {
 		t.Run(
 			tc.name, func(t *testing.T) {
@@ -213,10 +221,13 @@ func TestAntigravityPTYRetry_StreamResult(t *testing.T) {
 					t.Fatalf("write stream fixture: %v", err)
 				}
 				result, err := runAntigravityPTYRetry(context.Background(), "cat", []string{file}, ".", nil)
-				if (err != nil) != tc.failed || result.threadID == "" {
+				if (err != nil) != (tc.failure != "") || result.threadID == "" {
 					t.Fatalf("result = %+v, error = %v", result, err)
 				}
-				if !tc.failed && result.message != "Found 3 bugs." {
+				if tc.failure != "" && !strings.Contains(err.Error(), tc.failure) {
+					t.Fatalf("failure = %q, want %q", err, tc.failure)
+				}
+				if tc.failure == "" && result.message != "Found 3 bugs." {
 					t.Fatalf("message = %q", result.message)
 				}
 			},

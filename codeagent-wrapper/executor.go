@@ -422,7 +422,11 @@ func executeConcurrentWithContext(
 
 	results := make([]taskResult, 0, totalTasks)
 	failed := make(map[string]taskResult, totalTasks)
-	resultsCh := make(chan taskResult, totalTasks)
+	type taskCompletion struct {
+		index  int
+		result taskResult
+	}
+	resultsCh := make(chan taskCompletion, totalTasks)
 
 	var startPrintMu sync.Mutex
 	bannerPrinted := false
@@ -457,76 +461,117 @@ func executeConcurrentWithContext(
 
 	workerLimit := max(maxWorkers, 0)
 
-	var sem chan struct{}
-	if workerLimit > 0 {
-		sem = make(chan struct{}, workerLimit)
-	}
-
 	logConcurrencyPlanning(workerLimit, totalTasks)
 
-	acquireSlot := func() bool {
-		if sem == nil {
-			return true
+	tasks := make([]taskSpec, 0, totalTasks)
+	taskLayers := make([]int, 0, totalTasks)
+	taskIndices := make(map[string]int, totalTasks)
+	remaining := make([]int, totalTasks)
+	dependents := make([][]int, totalTasks)
+	var previousLayer []int
+	for layerIndex, layer := range layers {
+		currentLayer := make([]int, 0, len(layer))
+		for _, task := range layer {
+			index := len(tasks)
+			tasks = append(tasks, task)
+			taskLayers = append(taskLayers, layerIndex)
+			currentLayer = append(currentLayer, index)
+			if len(task.Dependencies) == 0 {
+				// Direct layered callers may express ordering without dependency IDs.
+				remaining[index] = len(previousLayer)
+				for _, dependency := range previousLayer {
+					dependents[dependency] = append(dependents[dependency], index)
+				}
+			} else {
+				for _, dependency := range task.Dependencies {
+					if dependencyIndex, ok := taskIndices[dependency]; ok {
+						remaining[index]++
+						dependents[dependencyIndex] = append(dependents[dependencyIndex], index)
+					}
+				}
+			}
 		}
-		select {
-		case sem <- struct{}{}:
-			return true
-		case <-ctx.Done():
-			return false
+		for _, index := range currentLayer {
+			taskIndices[tasks[index].ID] = index
+		}
+		if len(currentLayer) > 0 {
+			previousLayer = currentLayer
 		}
 	}
 
-	releaseSlot := func() {
-		if sem == nil {
-			return
+	ready := make([]int, 0, totalTasks)
+	for index, count := range remaining {
+		if count == 0 {
+			ready = append(ready, index)
 		}
-		select {
-		case <-sem:
-		default:
+	}
+	started := make([]bool, totalTasks)
+	unstartedResults := make(map[int]taskResult)
+	layerResults := make([][]taskResult, len(layers))
+	completeTask := func(index int, res taskResult) {
+		if started[index] {
+			layer := taskLayers[index]
+			layerResults[layer] = append(layerResults[layer], res)
+		} else {
+			unstartedResults[index] = res
+		}
+		if res.ExitCode != 0 || res.Error != "" {
+			failed[tasks[index].ID] = res
+		}
+		for _, dependent := range dependents[index] {
+			remaining[dependent]--
+			if remaining[dependent] == 0 {
+				ready = append(ready, dependent)
+			}
 		}
 	}
 
 	var activeWorkers atomic.Int64
-
-	for _, layer := range layers {
-		var wg sync.WaitGroup
-		executed := 0
-
-		for _, task := range layer {
+	var wg sync.WaitGroup
+	running, completed := 0, 0
+	for completed < totalTasks {
+		for len(ready) > 0 {
+			index := ready[0]
+			task := tasks[index]
 			if skip, reason := shouldSkipTask(task, failed); skip {
-				res := taskResult{TaskID: task.ID, ExitCode: 1, Error: reason}
-				results = append(results, res)
-				failed[task.ID] = res
+				ready = ready[1:]
+				completeTask(index, taskResult{TaskID: task.ID, ExitCode: 1, Error: reason})
+				completed++
 				continue
 			}
-
 			if ctx.Err() != nil {
-				res := cancelledTaskResult(task.ID, ctx)
-				results = append(results, res)
-				failed[task.ID] = res
+				ready = ready[1:]
+				completeTask(index, cancelledTaskResult(task.ID, ctx))
+				completed++
 				continue
 			}
-
-			executed++
+			if workerLimit > 0 && running >= workerLimit {
+				break
+			}
+			ready = ready[1:]
+			started[index] = true
+			running++
 			wg.Add(1)
 			go func(ts taskSpec) {
 				defer wg.Done()
 				var taskLogPath string
 				handle := taskLoggerHandle{}
+				res := taskResult{TaskID: ts.ID}
 				defer func() {
 					if r := recover(); r != nil {
-						resultsCh <- taskResult{
+						res = taskResult{
 							TaskID: ts.ID, ExitCode: 1, Error: fmt.Sprintf("panic: %v", r), LogPath: taskLogPath,
 							sharedLog: handle.shared,
 						}
 					}
+					// Publish completion after task logs and worker accounting are finalized.
+					resultsCh <- taskCompletion{index: index, result: res}
 				}()
 
-				if !acquireSlot() {
-					resultsCh <- cancelledTaskResult(ts.ID, ctx)
+				if ctx.Err() != nil {
+					res = cancelledTaskResult(ts.ID, ctx)
 					return
 				}
-				defer releaseSlot()
 
 				current := activeWorkers.Add(1)
 				logConcurrencyState("start", ts.ID, int(current), workerLimit)
@@ -549,7 +594,7 @@ func executeConcurrentWithContext(
 
 				printTaskStart(ts.ID, taskLogPath, handle.shared)
 
-				res := runCodexTaskFn(ts, timeout)
+				res = runCodexTaskFn(ts, timeout)
 				if taskLogPath != "" {
 					if res.LogPath == "" ||
 						(handle.shared && handle.logger != nil && res.LogPath == handle.logger.logPath()) {
@@ -560,21 +605,28 @@ func executeConcurrentWithContext(
 				if handle.shared && handle.logger != nil && res.LogPath == handle.logger.logPath() {
 					res.sharedLog = true
 				}
-				resultsCh <- res
 			}(task)
 		}
 
-		wg.Wait()
-
-		for i := 0; i < executed; i++ {
-			res := <-resultsCh
-			results = append(results, res)
-			if res.ExitCode != 0 || res.Error != "" {
-				failed[res.TaskID] = res
-			}
+		if running > 0 {
+			completion := <-resultsCh
+			running--
+			completeTask(completion.index, completion.result)
+			completed++
 		}
 	}
+	wg.Wait()
 
+	index := 0
+	for layerIndex, layer := range layers {
+		for range layer {
+			if res, ok := unstartedResults[index]; ok {
+				results = append(results, res)
+			}
+			index++
+		}
+		results = append(results, layerResults[layerIndex]...)
+	}
 	return results
 }
 

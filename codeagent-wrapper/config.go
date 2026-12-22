@@ -138,7 +138,7 @@ func isValidClaudeEffort(value string) bool {
 	}
 }
 
-func parseParallelConfig(data []byte) (*parallelConfig, error) {
+func parseParallelConfig(data []byte, workDir string) (*parallelConfig, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("parallel config is empty")
@@ -164,7 +164,7 @@ func parseParallelConfig(data []byte) (*parallelConfig, error) {
 		meta := strings.TrimSpace(parts[0])
 		content := strings.TrimSpace(parts[1])
 
-		task := taskSpec{WorkDir: defaultWorkdir}
+		var task taskSpec
 		for line := range strings.SplitSeq(meta, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -197,6 +197,9 @@ func parseParallelConfig(data []byte) (*parallelConfig, error) {
 			}
 		}
 
+		if task.WorkDir == "" {
+			task.WorkDir = workDir
+		}
 		if task.Mode == "" {
 			task.Mode = "new"
 		}
