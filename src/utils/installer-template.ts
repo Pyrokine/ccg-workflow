@@ -2,7 +2,8 @@ import fs from 'fs-extra'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'pathe'
-import type { ReviewProfile } from '../types'
+import type { CcgConfig, ReviewProfile } from '../types'
+import { createDefaultRouting, validateInteractionMode } from './config'
 import { isWindows } from './platform'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -57,10 +58,7 @@ const MCP_PROVIDERS: Record<string, { tool: string; param: string }> = {
   'fast-context': { tool: 'mcp__fast-context__fast_context_search', param: 'query' },
 }
 
-const DEFAULT_REVIEW_PROFILES: readonly ReviewProfile[] = [
-  { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-  { id: 'grok', model: 'grok-4.6', effort: 'high' },
-]
+const DEFAULT_REVIEW_PROFILES: readonly ReviewProfile[] = createDefaultRouting().review.profiles
 
 const REVIEW_PROFILE_IDS = new Set<ReviewProfile['id']>(['gpt', 'grok'])
 const REVIEW_EFFORTS = new Set<NonNullable<ReviewProfile['effort']>>(['low', 'medium', 'high', 'xhigh', 'max'])
@@ -108,6 +106,7 @@ export function injectHookConfig(
       review?: { profiles?: ReviewProfile[] }
     }
     liteMode?: boolean
+    interactionMode?: CcgConfig['general']['interactionMode']
     skillsProfile?: string[]
   },
   installDir: string
@@ -122,6 +121,7 @@ export function injectHookConfig(
     review: resolveReviewProfiles(routing.review?.profiles),
     liteMode: config.liteMode ?? true,
     nativeSkills: config.skillsProfile !== undefined,
+    interactionMode: validateInteractionMode(config.interactionMode),
   }
   return content.replace(/(?<quote>['"])\{\{HOOK_CONFIG_JSON}}\k<quote>/g, () =>
     JSON.stringify(JSON.stringify(snapshot))

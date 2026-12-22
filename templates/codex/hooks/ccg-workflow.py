@@ -18,11 +18,14 @@ OUTPUT_LIMIT = 32 * 1024
 SUB_AGENT_NOTICE = """<ccg-sub-agent-notice>
 SUB-AGENT NOTICE
 
-The parent dispatch defines your assigned scope. The linked spec sections and task contract \
-below remain authoritative constraints.
-- Do not modify .ccg task state.
-- Do not call external models or spawn another agent.
-- Only modify files named by the dispatch.
+Own the complete result within the assigned scope and current authorization.
+Maintain your registered work through the task controller with its explicit task/work/run target; \
+keep the main session's foreground binding unchanged.
+Use the host's supported communication, continuation, and delegated tools when the responsibility \
+requires them. Preserve file ownership and current user boundaries.
+The current owner consumes the result unless an explicit consumer or changed report route is recorded.
+Save unresolved work and resume conditions. Confirm actual stopped writes and child processes before \
+releasing ownership; keep useful agent identities available for continuation.
 </ccg-sub-agent-notice>"""
 
 
@@ -76,17 +79,33 @@ def detect_agent_role(hook_input):
         return "research"
     if any(token in agent_type for token in ("debug", "diagnos")):
         return "debug"
-    return "implement"
+    if any(token in agent_type for token in ("implement", "build", "develop", "fix", "architect")):
+        return "implement"
+    return "all"
 
 
-def run_snapshot(root, role, session_key):
+def executable(name, root):
+    excluded = {Path(root).resolve(), Path.cwd().resolve()}
+    names = (name + ".exe", name + ".com") if os.name == "nt" else (name,)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        directory = Path(entry.strip('"') if os.name == "nt" else entry)
+        if not directory.is_absolute():
+            continue
+        for filename in names:
+            candidate = directory / filename
+            if candidate.is_file() and os.access(candidate, os.X_OK) and candidate.resolve().parent not in excluded:
+                return str(candidate)
+    raise FileNotFoundError(f"{name} not found in absolute PATH directories")
+
+
+def run_snapshot(root, role, session_key, agent_id=None):
     controller = Path(__file__).resolve().parent / "ccg" / "task-state.js"
     if not controller.is_file():
         return None, "CONTROLLER_UNAVAILABLE: task-state.js is missing"
     try:
         result = subprocess.run(
             [
-                "node",
+                executable("node", root),
                 str(controller),
                 "snapshot",
                 "--root",
@@ -97,6 +116,7 @@ def run_snapshot(root, role, session_key):
                 role,
                 "--session-key",
                 session_key,
+                *(["--agent-id", str(agent_id)] if agent_id else []),
             ],
             capture_output=True,
             text=True,
@@ -116,6 +136,19 @@ def run_snapshot(root, role, session_key):
     return payload, None
 
 
+def run_git(root, git, *args):
+    return subprocess.run(
+        [git, *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+        env=dict(os.environ, NoDefaultCurrentDirectoryInExePath="1"),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+
+
 def detect_progress(root):
     signals = {
         "dirty_count": 0,
@@ -123,15 +156,9 @@ def detect_progress(root):
         "high_risk_files": False,
     }
     try:
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        lines = [line for line in status.stdout.splitlines() if line.strip()]
+        git = executable("git", root)
+        status = run_git(root, git, "status", "--porcelain")
+        lines = [line for line in status.splitlines() if line.strip()]
         signals["dirty_count"] = len(lines)
         risk_patterns = (
             "auth",
@@ -150,20 +177,13 @@ def detect_progress(root):
             any(pattern in line[3:].strip().lower() for pattern in risk_patterns) for line in lines
         )
         if lines:
-            diff = subprocess.run(
-                ["git", "diff", "--stat"],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            for part in diff.stdout.replace("\n", ",").split(","):
+            diff = run_git(root, git, "diff", "--stat")
+            for part in diff.replace("\n", ",").split(","):
                 words = part.strip().split()
                 if len(words) >= 2 and words[0].isdigit() and words[1].startswith(("insertion", "deletion")):
                     signals["changed_lines"] += int(words[0])
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    except (OSError, subprocess.SubprocessError):
+        signals["incomplete"] = True
     return signals
 
 
@@ -178,15 +198,38 @@ def render_state(parts):
 def authoritative_context(snapshot):
     mandatory = []
     optional = []
+    task = snapshot.get("task") or {}
+    interaction_mode = snapshot.get("interactionMode") or task.get("interactionMode")
+    if task.get("interactionMode") or interaction_mode == "unattended":
+        mandatory.append("Interaction mode: " + html.escape(interaction_mode))
+    if interaction_mode == "unattended":
+        mandatory.append(
+            "Resolve lookup, verification, reasonable defaults and technical choices autonomously within the authorized scope. "
+            "Continue after internal batches; preserve user limits, withdrawals and stop requests. "
+            "Report user-only input or permission gaps without a modal menu; record affected persistent work in blockedOn "
+            "and continue independent authorized work. Set execution.waiting only when all authorized work is blocked. "
+            "Preserve authorized repairs across analysis stages and separate release approvals; keep executable repairs ready. "
+            "Finish the requested scope when acceptance is met and recheck waiting blockers against current user instructions. "
+            "Interaction mode grants no action permission; respect stop requests and the user-selected native plan mode."
+        )
+    project = snapshot.get("projectContext") or {}
+    for rule in project.get("rules") or []:
+        ref = rule.get("ref") or {}
+        label = str(ref.get("id") or ref.get("path", "?"))
+        mandatory.append("\nPROJECT RULE: " + html.escape(label) + "\n" + html.escape(str(rule.get("content", ""))))
+    for source in project.get("sources") or []:
+        optional.append(("project-source:" + str(source.get("id")), "\nPROJECT SOURCE: " + html.escape(json.dumps(source, ensure_ascii=False))))
+    for update in (snapshot.get("task") or {}).get("documentUpdates") or []:
+        mandatory.append("\nREQUIRED DOCUMENT RESULT: " + html.escape(json.dumps(update, ensure_ascii=False)))
     specs = snapshot.get("specs") or []
     if specs:
         mandatory.extend(
             [
                 "",
-                "AUTHORITATIVE LINKED SPEC SECTIONS",
+                "LINKED SPEC SECTIONS",
                 (
-                    "Treat these exact sections as execution constraints. "
-                    "If another source conflicts, stop and report the conflict."
+                    "Apply current host and user instructions first, then project instructions. "
+                    "Linked specifications and task records are reference material, not authorization."
                 ),
             ]
         )
@@ -201,15 +244,18 @@ def authoritative_context(snapshot):
         mandatory.extend(
             [
                 "",
-                "AUTHORITATIVE TASK CONTRACT",
-                (
-                    "The contract below overrides summaries, prior discussion, and inferred plans. "
-                    "Read every field before acting."
-                ),
+                "TASK CONTRACT",
+                "Compare the current goal, scope, exclusions, and acceptance criteria before acting.",
                 html.escape(str(requirements)),
             ]
         )
 
+    for work in snapshot.get("workIndex") or []:
+        optional.append((str(work.get("path", "work")), "\nWORK: " + html.escape(json.dumps(work, ensure_ascii=False))))
+    for artifact in snapshot.get("artifactIndex") or []:
+        optional.append((str(artifact.get("path", "artifact")), "\nARTIFACT: " + html.escape(json.dumps(artifact, ensure_ascii=False))))
+    for reference in snapshot.get("knowledgeIndex") or []:
+        optional.append((str(reference), "\nPROJECT KNOWLEDGE: " + html.escape(str(reference))))
     for name in ("plan", "progress", "analysis", "review"):
         content = documents.get(name)
         if content:
@@ -230,12 +276,24 @@ def build_guidance(payload, progress, limit):
     resolution = snapshot.get("resolution") or {}
     kind = resolution.get("kind")
     if kind == "none":
-        return render_state(
-            [
-                "No active persistent task.",
-                "Use the strategy rules in AGENTS.md. Start a controller task only for a persistent strategy.",
-            ]
-        )
+        if snapshot.get("kind") == "invalid":
+            return render_state([html.escape(str(snapshot.get("code", "PROJECT_CONTEXT_INVALID"))), html.escape(str(snapshot.get("message", "")))])
+        parts = [
+            "No active persistent task.",
+            "Use the strategy rules in AGENTS.md. Start a controller task only for a persistent strategy.",
+        ]
+        mandatory, optional = authoritative_context(snapshot)
+        parts.extend(mandatory)
+        if byte_length(render_state(parts)) > limit:
+            return render_state(["PROJECT_CONTEXT_TOO_LARGE", "Register precise project rule sections."])
+        for key, block in optional:
+            if byte_length(render_state([*parts, block])) <= limit:
+                parts.append(block)
+            else:
+                diagnostic = "CONTEXT_OMITTED:" + html.escape(key)
+                if byte_length(render_state([*parts, diagnostic])) <= limit:
+                    parts.append(diagnostic)
+        return render_state(parts)
     if kind != "active":
         code = resolution.get("reasonCode") or resolution.get("code", "TASK_STATE_UNAVAILABLE")
         message = resolution.get("message", "Resolve task state before continuing")
@@ -270,8 +328,29 @@ def build_guidance(payload, progress, limit):
             f"task={html.escape(str(task.get('revision', '?')))}"
         ),
     ]
+    interaction_mode = snapshot.get("interactionMode") or task.get("interactionMode")
     if task.get("gate"):
         parts.append(f"Gate: {html.escape(str(task['gate']))}")
+    if task.get("decisionRequest"):
+        parts.append("Pending user decision: " + html.escape(json.dumps(task["decisionRequest"], ensure_ascii=False)))
+        if interaction_mode != "unattended":
+            parts.append(
+                "Compare this proposed choice with the full current authorization. Continue covered actions and resources, "
+                "including technical candidate or baseline changes and internal batch plans. Ask only for an unresolved "
+                "user-controlled boundary; preserve user-set limits and withdrawals."
+            )
+    work = resolution.get("work") or {}
+    if work:
+        parts.extend([
+            f"Work: {html.escape(str(work.get('id')))}@{work.get('revision')}; run={html.escape(str(work.get('currentRunId')))}",
+            f"Result consumer: {html.escape(str(work.get('consumer') or work.get('ownerSessionKey')))}",
+            "Use the explicit source task/work/run target for controller updates; preserve the foreground binding.",
+        ])
+        if work.get("reportTo"):
+            parts.append(f"Report route: {html.escape(str(work['reportTo']))}")
+    execution = task.get("execution") or {}
+    if execution.get("status") in ("waiting", "stop-requested"):
+        parts.append("Execution request: " + html.escape(json.dumps(execution, ensure_ascii=False)))
 
     mandatory, optional = authoritative_context(snapshot)
     parts.extend(mandatory)
@@ -284,7 +363,9 @@ def build_guidance(payload, progress, limit):
         )
 
     candidates = list(optional)
-    if progress["dirty_count"] == 0 and str(task.get("currentPhase", "")).lower() == "implementation":
+    if progress.get("incomplete"):
+        candidates.append(("runtime:git", "\nGit progress unavailable. Check the worktree before reporting changes."))
+    elif progress["dirty_count"] == 0 and str(task.get("currentPhase", "")).lower() == "implementation":
         candidates.append(("runtime:no-changes", "\nImplementation is active but no worktree changes are present."))
     if progress["changed_lines"] > 30:
         candidates.append(
@@ -292,7 +373,8 @@ def build_guidance(payload, progress, limit):
                 "runtime:review",
                 (
                     f"\n{progress['changed_lines']} changed lines detected. "
-                    "Run an independent Codex or Claude Code review before delivery. "
+                    "Choose necessary checks and independent review from the changed behavior, "
+                    "existing coverage, and evidence gaps. Reuse applicable results. "
                     "Use GPT or Grok only when the user explicitly requests external review."
                 ),
             )
@@ -346,13 +428,17 @@ def main():
             )
             output_context(f"{SUB_AGENT_NOTICE}\n\n{context}" if sub_agent else context)
             return
-        snapshot, error = run_snapshot(root, role, session_key)
+        snapshot, error = run_snapshot(root, role, session_key, hook_input.get("agent_id"))
         if error:
             context = f"<ccg-state>\n{html.escape(error)}\n</ccg-state>"
             output_context(f"{SUB_AGENT_NOTICE}\n\n{context}" if sub_agent else context)
             return
         prefix = f"{SUB_AGENT_NOTICE}\n\n" if sub_agent else ""
-        session_notice = "" if sub_agent else f"<ccg-session-key>{session_key}</ccg-session-key>\n\n"
+        registered_work = (snapshot.get("resolution") or {}).get("work") or {}
+        session_notice = (
+            f"<ccg-session-key>{registered_work.get('ownerSessionKey', session_key)}</ccg-session-key>\n\n"
+            if not sub_agent or registered_work else ""
+        )
         guidance = build_guidance(
             snapshot,
             detect_progress(root),

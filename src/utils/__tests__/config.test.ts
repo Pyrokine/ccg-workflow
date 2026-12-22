@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { createDefaultConfig, createDefaultRouting, normalizeRoutingForInstall } from '../config'
+import {
+  createDefaultConfig,
+  createDefaultRouting,
+  normalizeRoutingForInstall,
+  validateInteractionMode,
+} from '../config'
+
+describe('interaction configuration', () => {
+  it.each([undefined, 'interactive', 'unattended'] as const)(
+    'preserves the explicit global mode %s',
+    (interactionMode) => {
+      const config = createDefaultConfig({
+        language: 'zh-CN',
+        routing: createDefaultRouting(),
+        installedWorkflows: ['go'],
+        interactionMode,
+      })
+      expect(config.general.interactionMode).toBe(interactionMode)
+      expect(Object.hasOwn(config.general, 'interactionMode')).toBe(interactionMode !== undefined)
+    }
+  )
+
+  it.each([null, 'automatic', false])('rejects invalid global mode %s', (value) => {
+    expect(() => validateInteractionMode(value)).toThrow('general.interactionMode')
+  })
+})
 
 describe('createDefaultRouting', () => {
   it('returns Claude Code as frontend primary', () => {
@@ -19,8 +44,8 @@ describe('createDefaultRouting', () => {
   it('returns GPT and Grok external review profiles', () => {
     const routing = createDefaultRouting()
     expect(routing.review.profiles).toEqual([
-      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-      { id: 'grok', model: 'grok-4.6', effort: 'high' },
+      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' },
+      { id: 'grok', model: 'grok-4.6', effort: 'max' },
     ])
     expect(routing.review.strategy).toBe('parallel')
   })
@@ -72,8 +97,8 @@ describe('normalizeRoutingForInstall', () => {
       strategy: 'fallback',
     })
     expect(routing.review.profiles).toEqual([
-      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-      { id: 'grok', model: 'grok-4.6', effort: 'high' },
+      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' },
+      { id: 'grok', model: 'grok-4.6', effort: 'max' },
     ])
     expect(routing.proxy).toEqual({
       models: ['antigravity'],
@@ -122,8 +147,8 @@ describe('normalizeRoutingForInstall', () => {
       strategy: 'fallback',
     })
     expect(routing.review.profiles).toEqual([
-      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-      { id: 'grok', model: 'grok-4.6', effort: 'high' },
+      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' },
+      { id: 'grok', model: 'grok-4.6', effort: 'max' },
     ])
   })
 
@@ -163,7 +188,7 @@ describe('normalizeRoutingForInstall', () => {
     })
 
     expect(routing.review.profiles).toEqual([
-      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
+      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' },
       { id: 'grok', model: 'grok-4.6', effort: 'high' },
     ])
   })
@@ -242,8 +267,8 @@ describe('normalizeRoutingForInstall', () => {
     expect(routing.frontend.models).toEqual(['grok', 'opencode'])
     expect(routing.backend.models).toEqual(['kimi'])
     expect(routing.review.profiles).toEqual([
-      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-      { id: 'grok', model: 'grok-4.6', effort: 'high' },
+      { id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' },
+      { id: 'grok', model: 'grok-4.6', effort: 'max' },
     ])
     expect(routing.grokModel).toBe('grok-4.6')
     expect(routing.kimiModel).toBe('kimi-code')

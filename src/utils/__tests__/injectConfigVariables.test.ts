@@ -241,16 +241,16 @@ describe('review profile defaults', () => {
     const result = injectConfigVariables(input, {
       routing: {
         review: {
-          profiles: [{ id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' }],
+          profiles: [{ id: 'gpt', model: 'gpt-5.6-sol', effort: 'high' }],
         },
       },
     })
 
     expect(result).toBe(
       [
-        '[{"id":"gpt","model":"gpt-5.6-sol","effort":"max"},{"id":"grok","model":"grok-4.6","effort":"high"}]',
-        'gpt-5.6-sol / max',
-        'grok-4.6 / high',
+        '[{"id":"gpt","model":"gpt-5.6-sol","effort":"high"},{"id":"grok","model":"grok-4.6","effort":"max"}]',
+        'gpt-5.6-sol / high',
+        'grok-4.6 / max',
       ].join('\n')
     )
   })

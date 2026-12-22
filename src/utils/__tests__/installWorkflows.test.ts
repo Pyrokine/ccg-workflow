@@ -226,7 +226,7 @@ describe('syncRoutingTemplates', () => {
     expect(result.success).toBe(true)
     const command = readFileSync(join(tmpDir, 'commands', 'ccg', 'spec-review.md'), 'utf-8')
     expect(command).toContain('--claude-model gpt-5.6-sol --claude-effort xhigh')
-    expect(command).toContain('--claude-model grok-4.6 --claude-effort high')
+    expect(command).toContain('--claude-model grok-4.6 --claude-effort max')
   })
 
   it('backs up replaced commands and engine files', async () => {

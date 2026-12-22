@@ -1,9 +1,10 @@
 import { join } from 'pathe'
-import type { InstallResult } from '../types'
-import { normalizeRoutingForInstall } from './config'
+import type { CcgConfig, InstallResult } from '../types'
+import { normalizeRoutingForInstall, validateInteractionMode } from './config'
 import { PACKAGE_ROOT } from './installer-template'
 
 export interface InstallOptions {
+  interactionMode?: CcgConfig['general']['interactionMode']
   routing?: {
     mode?: string
     frontend?: { models?: string[]; primary?: string }
@@ -30,6 +31,7 @@ export interface InstallOptions {
 }
 
 export interface InstallConfig {
+  interactionMode?: CcgConfig['general']['interactionMode']
   routing: {
     mode: string
     frontend: { models: string[]; primary: string }
@@ -66,6 +68,7 @@ export interface InstallContext {
 export function workflowInstallConfig(config: InstallOptions = {}): InstallConfig {
   return {
     routing: normalizeRoutingForInstall(config.routing),
+    interactionMode: validateInteractionMode(config.interactionMode),
     liteMode: config.liteMode ?? true,
     mcpProvider: config.mcpProvider || 'fast-context',
     skipImpeccable: config.skipImpeccable || false,

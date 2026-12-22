@@ -248,6 +248,7 @@ async function restoreWorkflowSelection(state: InitState): Promise<void> {
 }
 
 function restorePerformance(state: InitState, config: CcgConfig | null): void {
+  state.existingConfig = config
   const { liteMode, skipImpeccable } = config?.performance ?? {}
   if (liteMode !== undefined) {
     state.liteMode = liteMode
@@ -260,7 +261,6 @@ function restorePerformance(state: InitState, config: CcgConfig | null): void {
       state.mcpProvider = config?.mcp?.provider || 'skip'
     }
   } else {
-    state.existingConfig = config
     restoreRouting(state, config)
   }
 }

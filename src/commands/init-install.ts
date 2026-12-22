@@ -209,6 +209,7 @@ export async function installInit(state: InitState, routing: ModelRouting): Prom
     // Create config
     const config = createDefaultConfig({
       language: state.language,
+      interactionMode: state.existingConfig?.general?.interactionMode,
       routing,
       installedWorkflows: state.selectedWorkflows,
       mcpProvider: state.mcpProvider,

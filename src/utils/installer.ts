@@ -1,6 +1,7 @@
 import fs from 'fs-extra'
 import { join } from 'pathe'
 import type { InstallResult } from '../types'
+import { readCcgConfig } from './config'
 import { installBinaryFile } from './installer-binary'
 import {
   createInstallContext,
@@ -93,7 +94,15 @@ export async function installWorkflows(
   force = false,
   config?: InstallOptions
 ): Promise<InstallResult> {
-  const ctx = createInstallContext(installDir, force, workflowInstallConfig(config))
+  const saved = await readCcgConfig(join(installDir, '.ccg', 'config.toml'))
+  const ctx = createInstallContext(
+    installDir,
+    force,
+    workflowInstallConfig({
+      ...config,
+      interactionMode: config?.interactionMode ?? saved?.general?.interactionMode,
+    })
+  )
 
   // ── Pre-flight: validate template directory exists ──
   // This is the #1 root cause of "silent install failure" on Windows:
@@ -162,6 +171,7 @@ export async function syncRoutingTemplates(
   installDir: string,
   config: {
     routing: InstallConfig['routing']
+    interactionMode?: InstallConfig['interactionMode']
     liteMode?: boolean
     mcpProvider?: string
     skipImpeccable?: boolean
@@ -169,11 +179,13 @@ export async function syncRoutingTemplates(
     skillsMode?: 'legacy' | 'native'
   }
 ): Promise<InstallResult> {
+  const saved = await readCcgConfig(join(installDir, '.ccg', 'config.toml'))
   const ctx = createInstallContext(
     installDir,
     true,
     {
       routing: config.routing,
+      interactionMode: config.interactionMode ?? saved?.general?.interactionMode,
       liteMode: config.liteMode ?? true,
       mcpProvider: config.mcpProvider || 'fast-context',
       skipImpeccable: config.skipImpeccable ?? false,

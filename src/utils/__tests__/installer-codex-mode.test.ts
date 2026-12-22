@@ -4,9 +4,11 @@ import { homedir } from 'node:os'
 import { join } from 'pathe'
 import { parse as parseToml } from 'smol-toml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as ccgConfig from '../config'
 import { installCodexMode, uninstallCodexMode } from '../installer'
 import { type CodexModeManifest, TASK_STATE_RUNTIME_FILES } from '../installer-codex-files'
 import { parseCodexModeManifest } from '../installer-codex-manifest'
+import { createProject, hookOutput, runCodexHook } from './task-state-fixtures'
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
@@ -124,6 +126,25 @@ afterEach(async () => {
 })
 
 describe('Codex mode installation', () => {
+  it('applies the saved unattended default in Codex without creating a task', async () => {
+    await writeUserFiles()
+    vi.spyOn(ccgConfig, 'readCcgConfig').mockResolvedValue(
+      ccgConfig.createDefaultConfig({
+        language: 'en',
+        routing: ccgConfig.createDefaultRouting(),
+        installedWorkflows: ['go'],
+        interactionMode: 'unattended',
+      })
+    )
+    const installed = await installCodexMode()
+    expect(installed.success, installed.message).toBe(true)
+    const root = await createProject()
+    const output = hookOutput(runCodexHook(root, join(codexHome, 'hooks/ccg-workflow.py')))
+    expect(output.additionalContext).toContain('Interaction mode: unattended')
+    expect(output.additionalContext).toContain('technical choices autonomously')
+    expect(await fs.pathExists(join(root, '.ccg/tasks'))).toBe(false)
+  })
+
   it('merges user instructions and Hooks while preserving config, auth, and file modes', async () => {
     await writeUserFiles()
 

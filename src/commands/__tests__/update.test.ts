@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('../init', () => ({ init: mocks.init }))
 vi.mock('inquirer', () => ({ default: { prompt: mocks.prompt } }))
-vi.mock('../../utils/config', () => ({ readCcgConfig: async () => mocks.config }))
+vi.mock('../../utils/config', async (original) => ({
+  ...(await original<typeof import('../../utils/config')>()),
+  readCcgConfig: async () => mocks.config,
+}))
 vi.mock('../../utils/version', () => ({ checkForUpdates: mocks.registry, compareVersions: vi.fn() }))
 vi.mock('../../i18n', () => ({ i18n: { language: 'en', t: (key: string) => key } }))
 vi.mock('ora', () => ({

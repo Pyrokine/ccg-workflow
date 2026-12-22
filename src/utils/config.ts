@@ -21,19 +21,35 @@ export async function ensureCcgDir(): Promise<void> {
   await fs.ensureDir(CCG_DIR)
 }
 
-export async function readCcgConfig(): Promise<CcgConfig | null> {
-  try {
-    if (await fs.pathExists(CONFIG_FILE)) {
-      const content = await fs.readFile(CONFIG_FILE, 'utf-8')
-      return parse(content) as unknown as CcgConfig
-    }
-  } catch {
-    // Config doesn't exist or is invalid
+export function validateInteractionMode(value: unknown): CcgConfig['general']['interactionMode'] {
+  if (value !== undefined && value !== 'interactive' && value !== 'unattended') {
+    throw new Error('Invalid general.interactionMode: expected interactive or unattended')
   }
-  return null
+  return value
+}
+
+export async function readCcgConfig(configPath = CONFIG_FILE): Promise<CcgConfig | null> {
+  let config: CcgConfig
+  try {
+    config = parse(await fs.readFile(configPath, 'utf-8')) as unknown as CcgConfig
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null
+    }
+    throw new Error('CCG_CONFIG_INVALID: config.toml is unreadable or invalid', { cause: error })
+  }
+  if (
+    config.general !== undefined &&
+    (config.general === null || typeof config.general !== 'object' || Array.isArray(config.general))
+  ) {
+    throw new Error('CCG_CONFIG_INVALID: general must be a table')
+  }
+  validateInteractionMode(config.general?.interactionMode)
+  return config
 }
 
 export async function writeCcgConfig(config: CcgConfig): Promise<void> {
+  validateInteractionMode(config.general?.interactionMode)
   await ensureCcgDir()
   const content = stringify(config as unknown as Record<string, unknown>)
   await fs.writeFile(CONFIG_FILE, content, 'utf-8')
@@ -41,6 +57,7 @@ export async function writeCcgConfig(config: CcgConfig): Promise<void> {
 
 export function createDefaultConfig(options: {
   language: SupportedLang
+  interactionMode?: CcgConfig['general']['interactionMode']
   routing: ModelRouting
   installedWorkflows: string[]
   mcpProvider?: string
@@ -49,10 +66,12 @@ export function createDefaultConfig(options: {
   skillsProfile?: string[]
   skillsMode?: 'legacy' | 'native'
 }): CcgConfig {
+  const interactionMode = validateInteractionMode(options.interactionMode)
   return {
     general: {
       version: packageVersion,
       language: options.language,
+      ...(interactionMode === undefined ? {} : { interactionMode }),
       createdAt: new Date().toISOString(),
     },
     routing: options.routing,
@@ -90,10 +109,7 @@ export function createDefaultRouting(): ModelRouting {
       strategy: 'fallback',
     },
     review: {
-      profiles: [
-        { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-        { id: 'grok', model: 'grok-4.6', effort: 'high' },
-      ],
+      profiles: cloneReviewProfiles(defaultReviewProfiles),
       strategy: 'parallel',
     },
     mode: 'smart',
@@ -133,8 +149,8 @@ const activeModels = new Set<ModelType>(['codex', 'claude', 'antigravity', 'grok
 const reviewProfileIds = new Set<ReviewProfileId>(['gpt', 'grok'])
 const reviewEfforts = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 const defaultReviewProfiles: ReviewProfile[] = [
-  { id: 'gpt', model: 'gpt-5.6-sol', effort: 'xhigh' },
-  { id: 'grok', model: 'grok-4.6', effort: 'high' },
+  { id: 'gpt', model: 'gpt-5.6-sol', effort: 'max' },
+  { id: 'grok', model: 'grok-4.6', effort: 'max' },
 ]
 
 function cloneReviewProfiles(profiles: ReviewProfile[]): ReviewProfile[] {

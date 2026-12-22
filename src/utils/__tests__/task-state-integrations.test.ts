@@ -1,7 +1,7 @@
 import fs from 'fs-extra'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { delimiter, join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CODEX_SESSION_ID,
   CODEX_SESSION_KEY,
@@ -129,8 +129,8 @@ describe('skill router Hook', () => {
     const output = hookOutput(runHook(root, 'skill-router.js', { prompt }))
     expect(output.additionalContext).toContain(profile)
     expect(output.additionalContext).toContain('routing.review.profiles')
-    expect(output.additionalContext).toContain('gpt-5.6-sol / xhigh')
-    expect(output.additionalContext).toContain('grok-4.6 / high')
+    expect(output.additionalContext).toContain('gpt-5.6-sol / max')
+    expect(output.additionalContext).toContain('grok-4.6 / max')
     expect(output.additionalContext).toContain('--no-session-persistence')
     expect(output.additionalContext).not.toContain('请立即执行')
   })
@@ -192,6 +192,24 @@ describe('skill router Hook', () => {
 })
 
 describe('Codex shared task Hook', () => {
+  it('reads Git progress using tools outside the project directory', async () => {
+    const root = await createProject()
+    const hookPath = await installCodexHookRuntime()
+    startTask(root, 'codex-progress', 'activate', {}, CODEX_SESSION_KEY)
+    for (const tool of ['git', 'node']) {
+      await fs.writeFile(join(root, process.platform === 'win32' ? `${tool}.exe` : tool), '', { mode: 0o755 })
+    }
+    await fs.writeFile(join(root, 'login.ts'), '')
+    vi.stubEnv('PATH', ['', '.', root, process.env.PATH].join(delimiter))
+    try {
+      const context = hookOutput(runCodexHook(root, hookPath)).additionalContext
+      expect(context).toContain('codex-progress')
+      expect(context).toContain('High-risk files changed')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('injects all linked spec roles into the main Codex session', async () => {
     const root = await createProject()
     const hookPath = await installCodexHookRuntime()
@@ -230,15 +248,48 @@ describe('Codex shared task Hook', () => {
     expect(context).not.toContain(CODEX_SESSION_ID)
     expect(context).toContain('module-beta is referenced by the build system and does not merge')
     expect(context).toContain('Reject any plan that merges module-alpha, module-beta, or module-gamma')
-    expect(context.indexOf('AUTHORITATIVE LINKED SPEC SECTIONS')).toBeLessThan(
-      context.indexOf('AUTHORITATIVE TASK CONTRACT')
-    )
+    expect(context.indexOf('LINKED SPEC SECTIONS')).toBeLessThan(context.indexOf('TASK CONTRACT'))
   })
 
-  it('injects the matching task snapshot into Codex leaf agents', async () => {
+  it('restores pending decision questions for the Codex lead and its agents', async () => {
     const root = await createProject()
     const hookPath = await installCodexHookRuntime()
-    startTask(root, 'codex-leaf-task', 'activate', {}, CODEX_SESSION_KEY)
+    startTask(root, 'codex-decision-task', 'activate', {}, CODEX_SESSION_KEY)
+    const basis = 'Local validation is approved; the publication target is unresolved.'
+    const question = 'Choose <target> & resource limits?'
+    expectSuccess(
+      runController(
+        root,
+        'checkpoint',
+        {
+          expected: currentExpected(root, true, CODEX_SESSION_KEY),
+          currentPhase: 'decision',
+          nextAction: 'Choose the publication target',
+          gate: 'user_approval_required',
+          requirements: `# Requirements\n\n${basis}\n`,
+          decisionRequest: { questions: [{ question, basis, change: 'Select a new publication target and budget' }] },
+        },
+        [],
+        CODEX_SESSION_KEY
+      )
+    )
+    const expected = currentExpected(root, true, CODEX_SESSION_KEY)
+    for (const role of [undefined, 'ccg-review']) {
+      const context = hookOutput(runCodexHook(root, hookPath, role)).additionalContext as string
+      expect(context).toContain('Pending user decision:')
+      expect(context).toContain('Choose &lt;target&gt; &amp; resource limits?')
+      expect(context).toContain(basis)
+      expect(context).toContain('Select a new publication target and budget')
+      expect(context).not.toContain('Choose <target> & resource limits?')
+      expect(context.endsWith('</ccg-state>')).toBe(true)
+    }
+    expect(currentExpected(root, true, CODEX_SESSION_KEY)).toEqual(expected)
+  })
+
+  it('injects the matching task snapshot into the Codex review agent', async () => {
+    const root = await createProject()
+    const hookPath = await installCodexHookRuntime()
+    startTask(root, 'codex-review-task', 'activate', {}, CODEX_SESSION_KEY)
     for (const specRef of [
       {
         path: 'docs/integration.md',
@@ -271,7 +322,7 @@ describe('Codex shared task Hook', () => {
     const context = output.additionalContext as string
     expect(context).toContain('SUB-AGENT NOTICE')
     expect(context).not.toContain('<ccg-session-key>')
-    expect(context).toContain('codex-leaf-task')
+    expect(context).toContain('codex-review-task')
     expect(context).toContain('Reject any plan that merges module-alpha, module-beta, or module-gamma')
     expect(context).not.toContain('module-beta is referenced by the build system and does not merge')
   })
@@ -312,7 +363,7 @@ describe('Codex shared task Hook', () => {
     const context = output.additionalContext as string
     expect(Buffer.byteLength(context, 'utf-8')).toBeLessThanOrEqual(32 * 1024)
     expect(context).toContain('RESEARCH_SENTINEL')
-    expect(context).toContain('AUTHORITATIVE TASK CONTRACT')
+    expect(context).toContain('TASK CONTRACT')
     expect(context).not.toContain('PLAN_SENTINEL')
     expect(context).toContain('CONTEXT_OMITTED:plan:render-budget')
     expect(context.endsWith('</ccg-state>')).toBe(true)

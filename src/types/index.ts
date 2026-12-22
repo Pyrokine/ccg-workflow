@@ -53,6 +53,7 @@ export interface CcgConfig {
     version: string
     language: SupportedLang
     createdAt: string
+    interactionMode?: 'interactive' | 'unattended'
   }
   routing: ModelRouting
   workflows: {

@@ -32,7 +32,7 @@ import {
 } from './installer-codex-files'
 import { buildCodexModeManifest, isCodexSponsorProvider, parseCodexModeManifest } from './installer-codex-manifest'
 import type { InstallConfig } from './installer-context'
-import { PACKAGE_ROOT } from './installer-template'
+import { injectHookConfig, PACKAGE_ROOT } from './installer-template'
 import { SPONSORS } from './sponsors'
 
 async function createCodexInstallConfig(): Promise<InstallConfig> {
@@ -40,6 +40,7 @@ async function createCodexInstallConfig(): Promise<InstallConfig> {
   const performance = config?.performance ?? {}
   return {
     routing: normalizeRoutingForInstall(config?.routing),
+    interactionMode: config?.general?.interactionMode,
     liteMode: performance.liteMode ?? true,
     mcpProvider: config?.mcp?.provider || 'fast-context',
     skipImpeccable: performance.skipImpeccable ?? false,
@@ -77,7 +78,12 @@ function planCodexInstructions(
   ]
 }
 
-async function appendCodexRuntimeFiles(files: CodexPlannedFile[], codexTemplateDir: string): Promise<void> {
+async function appendCodexRuntimeFiles(
+  files: CodexPlannedFile[],
+  codexTemplateDir: string,
+  codexHome: string,
+  config: InstallConfig
+): Promise<void> {
   for (const name of ['ccg-implement.toml', 'ccg-review.toml', 'ccg-research.toml']) {
     files.push({
       relativePath: `agents/${name}`,
@@ -93,7 +99,11 @@ async function appendCodexRuntimeFiles(files: CodexPlannedFile[], codexTemplateD
   for (const name of TASK_STATE_RUNTIME_FILES) {
     files.push({
       relativePath: `hooks/ccg/${name}`,
-      content: await readRequiredCodexSource(join(PACKAGE_ROOT, 'templates', 'hooks', name)),
+      content: injectHookConfig(
+        await readRequiredCodexSource(join(PACKAGE_ROOT, 'templates', 'hooks', name)),
+        config,
+        codexHome
+      ),
       mode: 0o644,
     })
   }
@@ -127,7 +137,7 @@ async function prepareCodexInstall(
 
   const files = planCodexInstructions(instructions, codexHome)
 
-  await appendCodexRuntimeFiles(files, codexTemplateDir)
+  await appendCodexRuntimeFiles(files, codexTemplateDir, codexHome, config)
 
   for (const file of CODEX_BACKUP_FILES) {
     await readOptionalCodexFile(join(codexHome, file))

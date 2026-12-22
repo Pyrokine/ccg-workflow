@@ -16,7 +16,8 @@ const state = vi.hoisted(() => ({
   },
 }))
 vi.mock('node:os', async (original) => ({ ...(await original<typeof import('node:os')>()), homedir: () => state.home }))
-vi.mock('../config', () => ({
+vi.mock('../config', async (original) => ({
+  ...(await original<typeof import('../config')>()),
   readCcgConfig: vi.fn(async () => state.config),
   writeCcgConfig: vi.fn(async (config) => {
     state.config = config

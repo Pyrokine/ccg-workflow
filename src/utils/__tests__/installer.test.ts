@@ -173,9 +173,9 @@ describe('injectConfigVariables — routing variables', () => {
     expect(result).toBe(
       [
         'profiles: [{"id":"gpt","model":"gpt-5.6-sol","effort":"xhigh"},{"id":"grok",' +
-          '"model":"grok-4.6","effort":"high"}]',
+          '"model":"grok-4.6","effort":"max"}]',
         'gpt: gpt-5.6-sol / xhigh',
-        'grok: grok-4.6 / high',
+        'grok: grok-4.6 / max',
       ].join('\n')
     )
   })

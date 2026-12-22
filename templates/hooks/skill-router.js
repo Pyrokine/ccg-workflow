@@ -231,7 +231,7 @@ try {
     if (modelAction.model.endsWith('review-profile') || modelAction.model === 'review-profiles') {
       hints.push(
         `审查配置：${configuration} 中 routing.review.profiles 的 model 与 effort；` +
-          '默认 GPT=gpt-5.6-sol / xhigh，Grok=grok-4.6 / high',
+          '默认 GPT=gpt-5.6-sol / max，Grok=grok-4.6 / max',
         '已授权的外部审查使用当前 Claude Code provider 与 --backend claude --no-session-persistence；reviewer 不复用 resume 或 SESSION_ID'
       );
       if (Array.isArray(routing.review)) {
