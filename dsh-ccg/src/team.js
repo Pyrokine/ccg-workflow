@@ -22,10 +22,11 @@
  * answer, or a colleague?
  */
 
+import { randomUUID } from 'node:crypto';
 import { defineTool as compileTool } from '@deepseek-ai/dsh-tools';
 
 import { startTeammate, usesActivations } from './subagent.js';
-import { collisionsWith, describeCollisions, normaliseOwns, rosterOf, sweepStale } from './memory.js';
+import { claimTeammate, normaliseOwns, sweepStale } from './memory.js';
 
 /** @type {import('./tool-types.js').ToolCompiler} */
 const defineTool = /** @type {import('./tool-types.js').ToolCompiler} */ (compileTool);
@@ -202,19 +203,7 @@ export const HIRE_DECLINE = 'Not now';
 const BRIEF_PREVIEW = 600;
 
 /**
- * The confirmation shown before a teammate is started.
- *
- * Hiring is the one thing this plugin does that the user cannot easily undo by
- * reading the next message: a colleague starts working immediately, on its own
- * model, holding files nobody else may write, and it keeps going after the turn
- * ends. The convention already tells the coordinator to announce the split and
- * wait for a yes, and that works — but a convention is prose, and this is the
- * decision that deserves a mechanism.
- *
- * It rides `ctx.userQuestions` rather than a card of this plugin's own: the
- * harness owns that seam, ships the UI for it, and even has a `plan-review`
- * intent meaning exactly "here is a plan, approve or decline" — so a capable UI
- * renders this as the approval it is instead of a generic menu.
+ * 用户显式开启确认后，展示角色、执行模型、归属和首次职责
  *
  * @param spec - `{ role, label, route, owns, brief }`.
  * @returns the question to ask.
@@ -266,28 +255,11 @@ export function readApproval(answer) {
   return Array.isArray(item?.selected) && item.selected.includes(HIRE_APPROVE);
 }
 
-/**
- * Error codes meaning nobody could have answered, as opposed to a failure.
- *
- * A headless deployment registers no provider; a delegated or non-live caller
- * has no human at the other end. Refusing to hire in those cases would be a
- * deadlock rather than a guard — the same reason a foreign ownership claim
- * warns instead of refusing.
- */
-const UNANSWERABLE = new Set(['NO_PROVIDER', 'DELEGATED_CALLER', 'CALLER_NOT_LIVE']);
-
-/**
- * Ask the user whether to hire, where anyone can be asked.
- *
- * @param userQuestions - the service, when the deployment has one.
- * @param question - output of {@link hireApprovalQuestion}.
- * @param exec - `{ agent, signal }` from the tool call.
- * @returns the approval verdict and an optional note explaining a hire without a
- * confirmation, so a gate is never bypassed silently.
- */
+/** 用户显式开启确认后，提问服务错误保留为启动前失败 */
 export async function confirmHire(userQuestions, question, exec) {
-  if (userQuestions?.ask === undefined) {
-    return { approved: true };
+  exec?.signal?.throwIfAborted();
+  if (typeof userQuestions?.ask !== 'function') {
+    throw new Error('ccg: explicit hire confirmation requires an available userQuestions service');
   }
   try {
     return {
@@ -300,20 +272,13 @@ export async function confirmHire(userQuestions, question, exec) {
       ),
     };
   } catch (error) {
-    // A canceled turn is not a declined hire; let it end the call.
     if (exec?.signal?.aborted) {
       throw error;
     }
-    if (UNANSWERABLE.has(error?.code)) {
-      return { approved: true };
-    }
-    // The seam exists but failed. Hiring anyway keeps a UI hiccup from bricking
-    // teams, but it must say so — a confirmation that quietly did not happen is
-    // worse than none at all.
-    return {
-      approved: true,
-      note: `(Hired without a confirmation: the approval could not be shown — ${error?.message ?? error})`,
-    };
+    throw new Error(
+      `ccg: hire confirmation failed before startup: ${error && typeof error === 'object' && 'message' in error ? (error.message ?? error) : error}`,
+      { cause: error }
+    );
   }
 }
 
@@ -371,15 +336,12 @@ export function teamToolDefinition(spec) {
   const toolName = spec.toolName ?? TEAM_TOOL;
   const provider = spec.subagentProvider ?? 'spawn';
   const getSubagents = spec.getSubagents ?? (() => undefined);
-  // Hiring asks the user first unless a deployment turns that off.
-  const confirm = spec.confirm !== false;
+  const confirm = spec.confirm === true;
   const getUserQuestions = spec.getUserQuestions ?? (() => undefined);
   // Durable ownership. Absent in a deployment with no storage form, in which
   // case hiring still works — it just cannot check or remember who holds what.
   const getTable = spec.getTable ?? (() => undefined);
   const now = spec.now ?? (() => Date.now());
-  // A teammate does one scoped job; it is not the one deciding who else gets
-  // hired. Without this it could start a team the user never approved.
   const toolFilter = spec.toolFilter;
   const byRole = new Map(resolved.map((entry) => [entry.role, entry]));
   const hirable = resolved.map((entry) => entry.role);
@@ -388,16 +350,18 @@ export function teamToolDefinition(spec) {
     name: toolName,
     description: describeTeam(resolved),
     parameters: {
-      role: {
-        type: 'string',
-        required: true,
-        // A closed enum built from the resolved matrix: a role switched off in
-        // config is not offered, so the model cannot hire something absent.
-        enum: hirable,
-        description:
-          "Which CCG specialist to hire. Each carries that role's expert instructions " +
-          'and runs on the model configured for it.',
-      },
+      ...(spec.fixedRole === undefined
+        ? {
+            role: {
+              type: 'string',
+              required: true,
+              enum: hirable,
+              description:
+                "Which CCG specialist to hire. Each carries that role's expert instructions " +
+                'and runs on the model configured for it.',
+            },
+          }
+        : {}),
       description: {
         type: 'string',
         required: true,
@@ -472,7 +436,7 @@ export function teamToolDefinition(spec) {
         throw new Error(`ccg: ${toolName} needs an agent session`);
       }
 
-      const role = byRole.get(String(args.role ?? ''));
+      const role = byRole.get(String(spec.fixedRole ?? args.role ?? ''));
       if (role === undefined) {
         throw new Error(`ccg: no role "${args.role}" is registered; hirable roles are ${hirable.join(', ')}`);
       }
@@ -486,93 +450,91 @@ export function teamToolDefinition(spec) {
       const label = String(args.description ?? role.role);
       const route = teammateRoute(role);
 
-      // Refuse BEFORE starting anything. One writer per file is this feature's
-      // central claim, and a check that ran after the child was already working
-      // would be a warning, not a rule.
+      exec?.signal?.throwIfAborted();
       const table = getTable();
-      if (table !== undefined && owns.length > 0) {
-        // Retire rows the harness no longer holds first, or an abandoned
-        // teammate would block these files forever with no way to notice.
-        if (subagents.listChildren !== undefined) {
-          await sweepStale(
-            table,
-            [String(parent.id)],
-            (parentId) => subagents.listChildren(parentId, exec?.signal),
-            now()
-          );
-        }
-        const collisions = collisionsWith(rosterOf(table, String(parent.id)), owns);
-        if (collisions.length > 0) {
-          throw new Error(describeCollisions(collisions));
-        }
+      if (table !== undefined && owns.length > 0 && typeof subagents.listChildren === 'function') {
+        await sweepStale(
+          table,
+          [String(parent.id)],
+          (parentId) => subagents.listChildren(parentId, exec?.signal),
+          now()
+        );
       }
+      const row = {
+        childId: `starting:${randomUUID()}`,
+        hiredBy: String(parent.id),
+        ...(parent.session?.header?.cwd ? { workspace: String(parent.session.header.cwd) } : {}),
+        role: role.role,
+        label,
+        ...(route ? { provider: route.provider, model: route.model } : {}),
+        owns,
+        hiredAt: now(),
+      };
+      const releaseClaim = table === undefined ? undefined : claimTeammate(table, row);
+      let started = false;
+      let recorded = false;
+      try {
+        const approval = confirm
+          ? await confirmHire(
+              getUserQuestions(),
+              hireApprovalQuestion({ role: role.role, label, route: routeLabel(route), owns, brief }),
+              exec
+            )
+          : { approved: true };
 
-      // Asked after the collision check and before anything starts: there is no
-      // point asking about a hire that is going to be refused anyway, and no
-      // point asking about one that has already begun.
-      const approval = confirm
-        ? await confirmHire(
-            getUserQuestions(),
-            hireApprovalQuestion({ role: role.role, label, route: routeLabel(route), owns, brief }),
-            exec
-          )
-        : { approved: true };
-
-      if (!approval.approved) {
+        if (!approval.approved) {
+          return {
+            hired: false,
+            role: role.role,
+            label,
+            route: routeLabel(route),
+            ...(owns.length > 0 ? { owns } : {}),
+          };
+        }
+        exec?.signal?.throwIfAborted();
+        const { childId } = await startTeammate(subagents, {
+          provider,
+          label: `${role.role} · ${label}`,
+          request: {
+            prompt: [{ type: 'text', text: buildTeammatePrompt(brief, context) }],
+            parent,
+            persona: buildTeammatePersona(role, owns, usesActivations(subagents) ? String(parent.id) : undefined),
+            ...(route ? { agentOptions: { ...route } } : {}),
+            ...(typeof spec.maxDepth === 'number' ? { maxDepth: spec.maxDepth } : {}),
+            ...(toolFilter ? { toolFilter } : {}),
+          },
+          signal: exec?.signal,
+        });
+        started = true;
+        row.childId = String(childId);
+        let note;
+        if (table !== undefined) {
+          try {
+            await table.put(row.childId, row);
+            recorded = true;
+          } catch (error) {
+            note =
+              `Ownership recording failed for ${row.childId}: ${error && typeof error === 'object' && 'message' in error ? (error.message ?? error) : error}. ` +
+              'The current runtime retains its claim. Restore durable team memory before restarting; ' +
+              'use ccg_roster release only after the host confirms this child and its descendants idle.';
+          }
+        } else {
+          note = 'Team memory is unavailable; coordinate file ownership explicitly before further concurrent writes.';
+        }
         return {
-          hired: false,
+          hired: true,
+          childId: row.childId,
           role: role.role,
           label,
           route: routeLabel(route),
           ...(owns.length > 0 ? { owns } : {}),
+          ...(note ? { note } : {}),
         };
-      }
-
-      const { childId } = await startTeammate(subagents, {
-        provider,
-        label: `${role.role} · ${label}`,
-        request: {
-          prompt: [{ type: 'text', text: buildTeammatePrompt(brief, context) }],
-          parent,
-          persona: buildTeammatePersona(role, owns, usesActivations(subagents) ? String(parent.id) : undefined),
-          ...(route ? { agentOptions: { ...route } } : {}),
-          ...(typeof spec.maxDepth === 'number' ? { maxDepth: spec.maxDepth } : {}),
-          ...(toolFilter ? { toolFilter } : {}),
-        },
-        signal: exec?.signal,
-      });
-
-      const id = String(childId);
-      // Record after the child exists, so a failed start leaves no ghost owner.
-      // A memory write that fails must not lose a teammate that is already
-      // working — the hire is reported either way.
-      if (table !== undefined) {
-        try {
-          await table.put(id, {
-            childId: id,
-            hiredBy: String(parent.id),
-            ...(parent.session?.header?.cwd ? { workspace: String(parent.session.header.cwd) } : {}),
-            role: role.role,
-            label,
-            ...(route ? { provider: route.provider, model: route.model } : {}),
-            owns,
-            hiredAt: now(),
-          });
-        } catch {
-          // Ownership goes unrecorded for this one; the roster stays truthful
-          // about everyone else rather than failing the whole call.
+      } finally {
+        if (!started || recorded) {
+          releaseClaim?.();
         }
       }
-
-      return {
-        hired: true,
-        childId: id,
-        role: role.role,
-        label,
-        route: routeLabel(route),
-        ...(owns.length > 0 ? { owns } : {}),
-        ...(approval.note ? { note: approval.note } : {}),
-      };
     },
   });
 }
@@ -615,11 +577,10 @@ export function renderTeamPrompt(resolved, toolName = TEAM_TOOL, activations = f
     'When it does not: a single question (use the role tool), a question worth several opinions',
     '(use the panel), or work whose parts must happen in order (just do them in order).',
     '',
-    'Each hire asks the user to approve it — role, model, and the files it will hold — and a',
-    'decline comes back as an ordinary result, not an error. So say the plan and its arithmetic',
-    'once, then hire; do not also ask for permission in prose and wait, or the user answers the',
-    'same question twice. If a hire is declined, take that part yourself or propose a different',
-    'split — never route around it by starting the same agent another way.',
+    'Delegate within the current authorization without asking the user to manage routine staffing.',
+    'When confirmHires is explicitly enabled, the hiring tool requests approval before startup.',
+    'A decline is an ordinary result: do that part yourself or choose another authorized split.',
+    'Honor a declined request and obtain new authorization only when the actual scope requires it.',
     '',
     'Two rules decide whether a team helps or corrupts the tree:',
     '- ONE WRITER PER FILE. Give every concurrent teammate a disjoint `owns` set before hiring.',
@@ -628,8 +589,9 @@ export function renderTeamPrompt(resolved, toolName = TEAM_TOOL, activations = f
     '  This binds YOU too. While a teammate is alive, its files are its own: when integration',
     '  turns up a fault in one, `send_message` the owner — do not quietly fix it yourself. They',
     '  still believe they own that file, and one more assignment to them would overwrite you',
-    '  without either of you seeing a conflict. Editing it yourself is right only once you have',
-    '  said you are taking it back and will send them nothing further.',
+    '  without either of you seeing a conflict. Take files back with ccg_roster release after',
+    '  the host confirms the teammate and its descendants idle/inactive; assign ownership again',
+    '  before resuming work on those files. An interrupt request alone does not prove writes stopped.',
     '- SETTLE THE CONTRACTS FIRST. Teammates cannot see each other. Any interface two of them',
     '  meet at — a signature, a schema, an event name, a file format — must be decided and',
     '  written into both briefs before either starts, or they will each invent a reasonable',

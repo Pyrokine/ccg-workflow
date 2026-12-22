@@ -21,6 +21,7 @@ import {
   pathsCollide,
   PRUNE_GRACE_MS,
   reachOf,
+  registerRosterTool,
   rosterOf,
   rosterToolDefinition,
   sweepStale,
@@ -199,7 +200,13 @@ test('the roster definition compiles — a bad schema takes the whole tool table
 
 test('release hands the files back, and only to the coordinator holding them', async () => {
   const table = stubTable([row('child-a', ['src/parse'])])
-  const definition = rosterToolDefinition({ getTable: () => table })
+  const definition = rosterToolDefinition({
+    getTable: () => table,
+    getSubagents: () => ({
+      listChildren: async (id) =>
+        id === 'coordinator-1' ? [{ kind: 'child', id: 'child-a', activity: 'inactive' }] : [],
+    }),
+  })
   const exec = { agent: { id: 'coordinator-1' } }
 
   const listed = await definition.execute({ action: 'list' }, exec)
@@ -209,9 +216,8 @@ test('release hands the files back, and only to the coordinator holding them', a
   assert.equal(released.released, 'child-a')
   assert.equal(released.count, 0)
   assert.equal(table.map.size, 0)
-  // Releasing ends a claim, not a teammate — saying otherwise would invite the
-  // coordinator to assume the child is gone.
-  assert.match(released.text, /still alive/)
+  // Releasing a claim keeps the child's resumable identity available.
+  assert.match(released.text, /resumable|resume|still alive/)
 
   await assert.rejects(
     () => definition.execute({ action: 'release', subagent_id: 'nobody' }, exec),
@@ -401,4 +407,182 @@ test('the new identity catalog preserves claims while recursive discovery suppli
   assert.equal(result.pruned, undefined)
   assert.match(result.text, /id alive · running · gw \/ fast/)
   assert.deepEqual(table.get('alive').owns, ['src/a.js'])
+})
+
+const releaseArgs = { action: 'release', subagent_id: 'child-a' }
+const releaseExec = { agent: { id: 'coordinator-1' } }
+const catalogChild = (id, parentId, depth, activity = 'inactive') => ({
+  kind: 'child',
+  id,
+  parentId,
+  depth,
+  mode: 'continuable',
+  activity,
+  hasChildren: false,
+})
+
+test('release checks the native registry so resident idle teammates and their descendants can release', async () => {
+  const table = stubTable([row('child-a', ['src/parser'])])
+  const checked = []
+  const services = {
+    subagents: {
+      async listDescendants(parentId) {
+        assert.equal(parentId, 'coordinator-1')
+        return [
+          catalogChild('child-a', parentId, 1, 'running'),
+          catalogChild('nested', 'child-a', 2, 'running'),
+          { kind: 'diagnostic', id: 'other-branch', parentId, depth: 1, reason: 'unavailable' },
+        ]
+      },
+    },
+    agents: {
+      get(id) {
+        checked.push(id)
+        return { id, status: 'idle' }
+      },
+    },
+  }
+  let definition
+  registerRosterTool(
+    {
+      get: (name) => services[name],
+      tools: {
+        register(value) {
+          definition = value
+          return () => {}
+        },
+      },
+    },
+    { getTable: () => table }
+  )
+  const released = await definition.execute(releaseArgs, releaseExec)
+  assert.equal(released.released, 'child-a')
+  assert.equal(table.map.size, 0)
+  assert.ok(checked.includes('child-a'))
+  assert.ok(checked.includes('nested'))
+  assert.ok(!checked.includes('other-branch'))
+})
+
+test('an interrupt acknowledgement retains ownership until the child and descendant are truly idle', async () => {
+  const table = stubTable([row('child-a', ['src/parser'])])
+  const agents = new Map([
+    ['child-a', { id: 'child-a', status: 'running' }],
+    ['nested', { id: 'nested', status: 'running' }],
+  ])
+  let interrupts = 0
+  const subagents = {
+    interrupt() {
+      interrupts += 1
+      return { accepted: true }
+    },
+    async listDescendants() {
+      return [catalogChild('child-a', 'coordinator-1', 1, 'running'), catalogChild('nested', 'child-a', 2, 'running')]
+    },
+  }
+  const definition = rosterToolDefinition({
+    getTable: () => table,
+    getSubagents: () => subagents,
+    getAgents: () => ({ get: (id) => agents.get(id) }),
+  })
+  subagents.interrupt('child-a')
+  await assert.rejects(definition.execute(releaseArgs, releaseExec), /ownership.*unchanged|running|active/i)
+  assert.equal(table.map.size, 1)
+  agents.get('child-a').status = 'idle'
+  await assert.rejects(definition.execute(releaseArgs, releaseExec), /nested|ownership.*unchanged/i)
+  assert.equal(table.map.size, 1)
+  agents.get('nested').status = 'idle'
+  assert.equal((await definition.execute(releaseArgs, releaseExec)).released, 'child-a')
+  assert.equal(table.map.size, 0)
+  assert.equal(interrupts, 1)
+})
+
+test('release preserves claims for unknown, external, diagnostic and unreadable descendant branches', async (t) => {
+  const cases = [
+    { name: 'no child service', subagents: undefined },
+    { name: 'no listing', subagents: {} },
+    { name: 'missing target', entries: [] },
+    { name: 'unreadable result', entries: undefined },
+    { name: 'active target without registry', entries: [catalogChild('child-a', 'coordinator-1', 1, 'running')] },
+    { name: 'unknown activity', entries: [catalogChild('child-a', 'coordinator-1', 1, 'unknown')] },
+    { name: 'external target', entries: [{ ...catalogChild('child-a', 'coordinator-1', 1), mode: 'external' }] },
+    { name: 'unknown target mode', entries: [{ ...catalogChild('child-a', 'coordinator-1', 1), mode: 'unknown' }] },
+    ...['corrupt', 'unsupported', 'unavailable'].map((reason) => ({
+      name: `diagnostic descendant ${reason}`,
+      entries: [
+        catalogChild('child-a', 'coordinator-1', 1),
+        { kind: 'diagnostic', id: 'nested', parentId: 'child-a', depth: 2, reason },
+      ],
+    })),
+    {
+      name: 'listing rejected',
+      subagents: {
+        async listDescendants() {
+          throw new Error('catalog unavailable')
+        },
+      },
+    },
+  ]
+  for (const scenario of cases) {
+    await t.test(scenario.name, async () => {
+      const table = stubTable([row('child-a', ['src/parser'])])
+      const subagents = Object.hasOwn(scenario, 'subagents')
+        ? scenario.subagents
+        : { listDescendants: async () => scenario.entries }
+      const definition = rosterToolDefinition({ getTable: () => table, getSubagents: () => subagents })
+      await assert.rejects(definition.execute(releaseArgs, releaseExec), /ownership.*unchanged/i)
+      assert.deepEqual(table.get('child-a').owns, ['src/parser'])
+    })
+  }
+})
+
+test('legacy direct-child discovery checks every nested child before releasing', async () => {
+  const table = stubTable([row('child-a', ['src/parser'])])
+  const visited = []
+  const nested = { kind: 'child', id: 'nested', mode: 'continuable', activity: 'running' }
+  const subagents = {
+    async listChildren(id) {
+      visited.push(id)
+      if (id === 'coordinator-1') {
+        return [{ kind: 'child', id: 'child-a', mode: 'continuable', activity: 'idle' }]
+      }
+      return id === 'child-a' ? [nested] : []
+    },
+  }
+  const definition = rosterToolDefinition({ getTable: () => table, getSubagents: () => subagents })
+  await assert.rejects(definition.execute(releaseArgs, releaseExec), /nested|ownership.*unchanged/i)
+  assert.equal(table.map.size, 1)
+  nested.activity = 'idle'
+  visited.length = 0
+  const released = await definition.execute(releaseArgs, releaseExec)
+  assert.equal(released.released, 'child-a')
+  assert.deepEqual(visited, ['coordinator-1', 'child-a', 'nested'])
+})
+
+test('cancellation during activity discovery and durable delete failures keep ownership recorded', async () => {
+  const table = stubTable([row('child-a', ['src/parser'])])
+  const controller = new AbortController()
+  const cancelled = new Error('release cancelled')
+  const definition = rosterToolDefinition({
+    getTable: () => table,
+    getSubagents: () => ({
+      async listDescendants() {
+        controller.abort(cancelled)
+        return [catalogChild('child-a', 'coordinator-1', 1)]
+      },
+    }),
+  })
+  await assert.rejects(
+    definition.execute(releaseArgs, { ...releaseExec, signal: controller.signal }),
+    (error) => error === cancelled
+  )
+  assert.equal(table.map.size, 1)
+  table.delete = async () => {
+    throw new Error('delete storage unavailable')
+  }
+  const storageFailure = rosterToolDefinition({
+    getTable: () => table,
+    getSubagents: () => ({ listDescendants: async () => [catalogChild('child-a', 'coordinator-1', 1)] }),
+  })
+  await assert.rejects(storageFailure.execute(releaseArgs, releaseExec), /delete storage unavailable/)
+  assert.equal(table.map.size, 1)
 })

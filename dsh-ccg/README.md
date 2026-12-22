@@ -5,7 +5,7 @@ role-pinned delegation tools, each on its own model, with no external CLI. Any r
 be hired as a live teammate with files of its own. Ownership and project decisions are durable.**
 
 [中文](./README.zh-CN.md) · MIT · supports dsh `0.2.0-rc.2` / `0.2.1-alpha.2` / `0.2.1-rc.2` / `0.2.2-rc.1` /
-`0.2.2-rc.3` · part of [CCG](https://github.com/Pyrokine/ccg-workflow)
+`0.2.2-rc.3` / `0.2.2-rc.5` · part of [CCG](https://github.com/Pyrokine/ccg-workflow)
 
 ---
 
@@ -29,12 +29,11 @@ That is the whole setup. **There is nothing to invoke.** Say what you want in yo
 
 > **the three parsers in `src/` are stubs — implement them against `src/contract.md`**
 >
-> I judge this a **Team**: the three parsers can be written in parallel and each is its own file. I'd put one builder on
-> each of `nginx.js`, `json.js`, `apache.js` — three teammates, one round each, so 3 model calls — then check them all
-> against the contract and the samples myself. Go ahead?
+> The parsers have independent files and share `src/contract.md`. Each builder will receive the contract and own one
+> parser; the coordinator will integrate the results and verify the complete sample set.
 
-The agent reads what you asked for, picks how much machinery it deserves, says which and what it costs, and waits. A
-one-line question it just answers — asking permission for that wastes more of your time than the answer.
+Ordinary analysis, implementation and review stay in the main session. Independent responsibilities can be delegated
+when that improves the result. Work within the current authorization continues without routine approval prompts.
 
 Four things you can then do without learning any commands:
 
@@ -45,13 +44,10 @@ Four things you can then do without learning any commands:
 | parallel work          | _"implement these four modules"_       | `ccg_team` hires a colleague per part, each owning its own files                            |
 | decisions to stick     | _"remember that we settled on SQLite"_ | written to `.ccg/memory.md`, loaded automatically in every later session                    |
 
-**Skipping the tiers is allowed but disappointing.** Every role still registers and still carries its expert
-instructions, but they all run on one model — you get the personas without the routing that makes delegating worth a
-round trip. The plugin says so in its own prompt until you set them.
+Without configured tiers, every role uses the deployment's default model. Separate briefs can provide independent
+perspectives; distinct models require explicit routes. Delegation should still earn its cost for the actual task.
 
-**Expect approval prompts.** The dsh sandbox asks before anything outside a workspace write, so a run that verifies its
-own work end to end will ask a few times. That is the harness's policy, not this plugin's; widen the default permission
-mode in Settings if you would rather not be asked.
+Operations follow the host's selected permission policy. The default staffing policy does not grant additional access.
 
 **What it writes to disk.** Project decisions are stored in `.ccg/memory.md` in the workspace; teammates read this
 file, and you can remove decisions that no longer apply. The ownership map is stored outside the repository in
@@ -87,23 +83,19 @@ On dsh that layer disappears. This plugin gives the agent seven delegation tools
 Each tool starts a child on **its own model**, carrying **its own expert persona** — the role prompts CCG uses in
 production. You configure two tiers; the seven roles resolve from them.
 
-### The user just talks; the harness picks the gear
+### Work follows the goal and current authorization
 
-There is nothing to invoke. Say what you want, and the agent decides how much machinery the request deserves, says so in
-a line, and — for anything past the cheapest mode — tells you what it will cost before spending it:
+The main session handles routine work and selects independent responsibilities for delegation. User-selected Standard,
+Deep and Team modes remain available. Their menus describe the mounted tools; the number of delegations does not
+predict the number of model turns or the final bill. Set `triage: false` to remove this guidance.
 
-> **I want to add rate limiting to my API.**
->
-> This looks **Deep** because rate limiting depends on your stack, deployment topology and whether limits must hold
-> across instances. I'd use analysis → design → build → test → review. That is **5 delegations / 8 model calls**. Say
-> _yes, deep_ to proceed, or _standard_ for a lighter 3-delegation pass.
+Long tasks retain the final objective, active constraints and acceptance criteria separately from the current plan.
+Briefs identify the acceptance object and actual inputs their results cover. The coordinator restores these records
+after compaction, verifies returned evidence and continues the whole task after a local diagnosis finishes. Changes to
+the final objective or acceptance standard cite genuine user instructions; technical steps remain autonomous.
 
-Ask it what `isEven` does, and it just answers — asking permission for a one-line question wastes more of your time than
-the answer costs.
-
-The menu is generated from the roles actually mounted, so a mode can never advertise a step this deployment cannot run
-or a model count that is not what you will be billed. Name a mode yourself and it runs that one. Set `triage: false` to
-remove the convention entirely.
+DSH uses native children, the ownership table and project memory. The Claude/Codex task-state controller is not installed
+by this plugin. Use the project's existing task records for detailed progress and acceptance evidence.
 
 ### What a child starts from
 
@@ -144,9 +136,9 @@ disagree**.
           - { provider: gateway-c, model: a-third-opinion }
 ```
 
-One model is a plain delegation and uses the official subagent tool. Two or more make the role a panel. Nothing votes
-and nothing is averaged: a majority can be wrong together, and averaging two answers usually destroys what was right in
-each — so every answer arrives verbatim and the verdict stays with the model holding the context.
+One model is a plain delegation; two or more make the role a panel. The coordinator receives every answer and resolves
+disagreements against the evidence. On runtimes that retain per-child personas, single roles use the official subagent
+tool. Preset-based runtimes use the native Subagent API with the role instructions in the first brief.
 
 `ccg_crosscheck` is the same machine with no role persona, for a question that belongs to no single specialism. It asks
 the `panel` you configure, or the two tiers when you configure none.
@@ -187,8 +179,9 @@ polling, and no inventing filler work over files nobody has written yet. When on
 `interrupt_agent` stops that turn and only that turn; the teammate stays alive for the correction. Verified: an
 interrupted teammate's transcript shows `turn 1 aborted (parent)`, then turn 2 doing the corrected work.
 
-Every child started by this plugin has its `ccg_*` tools filtered out, so it cannot use them to hire another team or
-open a panel. Its native parent delivery channel and the harness's own `subagent` remain available.
+Child tool isolation is off by default. Explicit `isolateChildren: true` filters CCG tools only on providers that support
+`toolFilter`. Runtimes that move composition into Agent Presets reject unsupported isolation before startup; configure
+child tools through the host's preset system. Native permissions and explicit user limits remain in force.
 
 The `0.2.0-rc.2` runtime uses native `startContinuable`. The supported `0.2.1` and `0.2.2` runtimes use
 `startActivation` with automatic completion delivery. `send_message`, `interrupt_agent` and `list_agents` remain native.
@@ -196,17 +189,12 @@ On activation-based runtimes, a child sends early progress to its direct parent 
 answer arrives automatically. CCG supplies the role persona, model selection and file ownership. Set `team: false` to
 leave `ccg_team` unregistered.
 
-### Hiring asks you first
+### Hire within the existing authorization
 
-Every hire is confirmed before the teammate starts: which role, on which model, and exactly which files it will hold.
-The harness displays the approval through its user-questions service and `plan-review` intent. A decline returns to the
-model as an ordinary result, so it can propose a different assignment instead of retrying.
-
-This is the one act here you cannot undo by reading the next message: a colleague starts working immediately, keeps
-going after the turn ends, and takes files away from everyone else including the coordinator. A convention in the prompt
-asks for that; a confirmation is the mechanism. Set `confirmHires: false` where nobody is watching — a deployment with
-no question provider (headless) skips it on its own rather than deadlocking, and a hire that could not be confirmed says
-so in its report instead of pretending it was.
+`confirmHires` defaults to `false`. The coordinator can start appropriate teammates within the current task scope
+without another staffing approval. Explicit `confirmHires: true` requests confirmation through the host's user-question
+service before startup. A decline starts nobody; an unavailable or failed confirmation produces a visible pre-start
+error. Missing user-only information or new authority pauses the dependent work while independent authorized work continues.
 
 ### Ownership is enforced, not requested
 
@@ -236,6 +224,14 @@ transcript's copy is gone — it is the only thing that still knows who owns wha
 conversation in the same workspace appear as a warning rather than a refusal: you cannot message someone else's
 teammates, and a guard you have no way to lift would be a deadlock.
 
+Concurrent hires reserve their paths before starting and retain the reservation until the ownership write completes.
+If storage fails after startup, the result reports the error and child identity; the current runtime retains the claim
+and exposes it through `ccg_roster`. Restore durable memory before restarting.
+
+`release` returns paths only after the host reports the teammate and its descendants stopped. A resident Session can
+still be listed as `running` while its actual Agent is `idle`; CCG reads the native Agent registry to distinguish them.
+An interrupt acknowledgement alone does not establish that writes stopped. Assign ownership again before resuming work.
+
 ### Project memory
 
 `ccg_remember` writes one thing down where the next session will find it — a decision and why it beat the alternatives,
@@ -251,10 +247,10 @@ narration stops being worth loading.
 
 ## Compatibility tests
 
-The test suite covers official dsh `0.2.0-rc.2` and `0.2.1-alpha.2` with React 18, plus `0.2.1-rc.2` and `0.2.2-rc.1`
-with React 19. Each runtime passes 138 tests covering profile revision conflicts, volatile configuration, subagent
-delivery and teardown, and official browser slot registration. The Node test runtime installs the matching official slot
-library separately; the harness browser assets already include it.
+The test suite covers official dsh `0.2.0-rc.2` and `0.2.1-alpha.2` with React 18, plus `0.2.1-rc.2`, `0.2.2-rc.1`,
+`0.2.2-rc.3` and `0.2.2-rc.5` with React 19. It checks profile revision conflicts, volatile configuration, subagent delivery and teardown,
+ownership and official browser slot registration. Version-specific cases run on runtimes that provide the corresponding
+API. The Node test runtime installs the matching official slot library separately; the harness browser assets already include it.
 
 ### Historical 0.1 validation
 
@@ -306,6 +302,11 @@ existing skill roots keep theirs:
 Scanner and shared-library files match the root CCG distribution. Quality Skill guidance requests language checks;
 missing tools, configuration failures and uncovered inputs are reported as incomplete. Direct script calls without
 `--language-checks` retain text-only behavior.
+
+Add `--evidence <file>` to a language-check invocation to reuse machine results when the inputs, tools, arguments,
+configuration, and coverage remain applicable. Declare external inputs and extra environment variables with repeatable
+`--evidence-input` and `--evidence-env`. Failed results stay failed; changed or unavailable inputs require the affected
+check to execute again. See the [quality-check evidence contract](skills/verify-quality/SKILL.md).
 
 Language checks use ESLint, TypeScript, Ruff, clang-tidy, Go vet, and Cargo/Clippy when the target project provides
 their required tools and metadata. Go and Rust run offline with temporary build output and use native file inventories
@@ -407,35 +408,36 @@ roles:
   analyzer: { toolName: deep_think } # rename its tool
 ```
 
-| Key                 | Default    | Meaning                                                                                                                                                                                                         |
-| ------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `strong` / `worker` | unset      | The two model tiers. Unset → children use the deployment default model.                                                                                                                                         |
-| `roles.<name>`      | —          | Per-role `enabled`, `tier`, `provider`, `model`, `maxTokens`, `toolName`.                                                                                                                                       |
-| `subagentProvider`  | `spawn`    | The `ctx.subagents` provider to delegate through. `spawn` runs children in-process, which is what supports per-child personas.                                                                                  |
-| `maxDepth`          | `2`        | Delegation depth cap for role children.                                                                                                                                                                         |
-| `backgroundMode`    | `one-shot` | `one-shot` answers in the foreground by default — usually what an orchestrating turn wants.                                                                                                                     |
-| `team`              | `true`     | Register `ccg_team`: hire a role as a live teammate. Needs a subagent provider that can keep children alive.                                                                                                    |
-| `teamTool`          | `ccg_team` | Rename the hiring tool.                                                                                                                                                                                         |
-| `memory`            | `true`     | Record file ownership durably through the storage domain, refuse colliding hires, and register `ccg_roster`.                                                                                                    |
-| `knowledge`         | `true`     | Register `ccg_remember` and load the workspace's `.ccg/memory.md` into the coordinator's prompt.                                                                                                                |
-| `knowledgeMaxBytes` | `8192`     | Byte cap on the loaded project memory; over it, the newest notes win.                                                                                                                                           |
-| `isolateChildren`   | `true`     | Remove this plugin's own tools from every child it starts, so a delegated child cannot hire a team or open a panel the user never approved. Needs a provider with the `toolFilter` capability (`spawn` has it). |
-| `routingPrompt`     | `true`     | Publish the routing convention (which tool for what, on which model) to the system prompt.                                                                                                                      |
-| `skills`            | `true`     | Publish the bundled skills — the workflow playbook and the quality gates.                                                                                                                                       |
-| `skillDirs`         | `[]`       | Extra skill roots to publish: absolute paths to directories of `<name>/SKILL.md` bundles.                                                                                                                       |
+| Key                 | Default            | Meaning                                                                                                                                                                                |
+| ------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `strong` / `worker` | unset              | The two model tiers. Unset → children use the deployment default model.                                                                                                                |
+| `roles.<name>`      | —                  | Per-role `enabled`, `tier`, `provider`, `model`, `maxTokens`, `toolName`.                                                                                                              |
+| `subagentProvider`  | `spawn`            | The native delegation provider; `spawn` creates an independent brief, while `context: inherit` uses `fork`.                                                                            |
+| `maxDepth`          | `provider-managed` | No additional CCG depth cap; an explicit non-negative number remains enforced by the provider.                                                                                         |
+| `backgroundMode`    | `one-shot`         | `one-shot` answers in the foreground by default — usually what an orchestrating turn wants.                                                                                            |
+| `team`              | `true`             | Register `ccg_team`: hire a role as a live teammate. Needs a subagent provider that can keep children alive.                                                                           |
+| `teamTool`          | `ccg_team`         | Rename the hiring tool.                                                                                                                                                                |
+| `confirmHires`      | `false`            | Explicitly request user confirmation before each hire; unavailable confirmation fails before startup                                                                                   |
+| `memory`            | `true`             | Record file ownership durably through the storage domain, refuse colliding hires, and register `ccg_roster`.                                                                           |
+| `knowledge`         | `true`             | Register `ccg_remember` and load the workspace's `.ccg/memory.md` into the coordinator's prompt.                                                                                       |
+| `knowledgeMaxBytes` | `8192`             | Byte cap on the loaded project memory; over it, the newest notes win.                                                                                                                  |
+| `isolateChildren`   | `false`            | Opt in to filtering CCG tools on providers with `toolFilter`; unsupported isolation fails before startup. Configure child tools through native Agent Presets on preset-based runtimes. |
+| `routingPrompt`     | `true`             | Publish the routing convention (which tool for what, on which model) to the system prompt.                                                                                             |
+| `skills`            | `true`             | Publish the bundled skills — the workflow playbook and the quality gates.                                                                                                              |
+| `skillDirs`         | `[]`               | Extra skill roots to publish: absolute paths to directories of `<name>/SKILL.md` bundles.                                                                                              |
 
 A typo in a role name or tier is **refused at mount** with the valid names listed, rather than silently downgrading a
 child to the default model.
 
 ## How it works
 
-The plugin does not reimplement delegation. It mounts the official
-[`@deepseek-ai/dsh-tool-subagent`](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/subagent) once
-per role, each instance pinned through its schema-validated `agentOptions` and `persona`. Background jobs, depth checks,
-cancellation, rendering and settlement all stay official behavior; the role→model matrix, the personas and the routing
-convention are what this package adds. Only the two things the official tool cannot express have their own tool: a
-panel, whose members answer one brief in parallel, and hiring, which must reach any role from a single call rather than
-one instance per role.
+CCG uses the host's native delegation and lifecycle APIs. SDKs with per-child persona support use the official role
+tool. Preset-based SDKs reuse CCG's existing single-member result path or resident teammate path, putting role guidance
+in the first brief and preserving the parent's composition. Model routes, caller/parent delivery, cancellation and
+exact-run cleanup remain attached to the native execution.
+
+Explicit child isolation is applied only when the provider supports it. Unsupported isolation returns an error before
+startup so the deployment can configure its native Agent Preset.
 
 The conventions published to the system prompt are generated from the resolved matrix, so they can never advertise a
 model a role is not actually pinned to. They are also **shown only to the agent talking to you**. A `systemPrompt`
@@ -445,10 +447,10 @@ being invited to hire another team.
 ## Requirements
 
 - DeepSeek Harness `>=0.2.0-rc.2 <0.2.1-0 || >=0.2.1-alpha.2 <0.2.2-0 || >=0.2.2-rc.1 <0.2.3-0`; the compatibility
-  matrix covers `0.2.0-rc.2`, `0.2.1-alpha.2`, `0.2.1-rc.2` and `0.2.2-rc.1`
+  matrix covers `0.2.0-rc.2`, `0.2.1-alpha.2`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.3` and `0.2.2-rc.5`
 - At least one configured provider route, with its credential stored through the harness (the web **Settings › Models**
   page writes it) — a route whose `apiKeyEnv` is unset fails at the first request, not at boot
-- A subagent provider with the `persona` capability for personas to apply (`spawn`, the default, has it)
+- A native subagent provider; per-child persona overrides require its `persona` capability, while preset-based providers receive role guidance in the brief
 
 ## Development
 
@@ -460,8 +462,11 @@ npm test
 npm run lint
 ```
 
+From the repository root, run `pnpm typecheck:dsh` to check the delegation, ownership and lifecycle modules and their imports.
+The JavaScript configuration keeps strict checks enabled and permits unannotated dynamic parameters (`noImplicitAny: false`).
+
 Set `DSH_CLIENT_TEST_RUNTIME` to an isolated dsh npm installation root to load that version's official browser bundles
-and slot runtime. The CI matrix runs the suite against all four supported runtime versions.
+and slot runtime. CI runs the suite once for each version listed under [Requirements](#requirements).
 
 The role matrix resolves through one pure function (`resolveRoles`), so model selection is unit-tested without booting a
 harness or calling a model provider.

@@ -108,8 +108,8 @@ export const Config = Schema.object({
         'in-process, which is what supports per-child personas.'
     ),
   maxDepth: Schema.union([Schema.number().step(1).min(0), Schema.const('provider-managed')])
-    .default(2)
-    .description('Delegation depth cap for role children; 0 forbids them delegating further.'),
+    .default('provider-managed')
+    .description('Optional delegation depth cap; provider-managed adds no CCG cap, while 0 forbids delegation.'),
   backgroundMode: Schema.union(['one-shot', 'continuable'])
     .default('one-shot')
     .description(
@@ -146,13 +146,10 @@ export const Config = Schema.object({
     .volatile(),
   teamTool: Schema.string().default(TEAM_TOOL).description('Rename the hiring tool.'),
   confirmHires: Schema.boolean()
-    .default(true)
+    .default(false)
     .description(
-      "Ask before each teammate is started, through the harness's own user-questions seam: " +
-        'which role, on which model, holding which files. Hiring is the one act here that keeps ' +
-        'running after the turn ends and takes files away from everyone else, so it is confirmed ' +
-        'rather than announced. Set false where nobody is watching; a deployment with no ' +
-        'question provider (headless) skips it on its own.'
+      'Opt in to a confirmation before each teammate starts: role, model and owned files. ' +
+        'By default, delegate within the existing task authorization without another approval.'
     ),
   memory: Schema.boolean()
     .default(true)
@@ -173,17 +170,17 @@ export const Config = Schema.object({
     .default(8192)
     .description('Byte cap on the project memory loaded into the prompt; over it, the newest notes win.'),
   isolateChildren: Schema.boolean()
-    .default(true)
+    .default(false)
     .description(
-      "Remove this plugin's own tools from every child it starts, so a delegated child cannot " +
-        'hire a team or open a panel the user never approved. Needs a subagent provider with the ' +
-        '`toolFilter` capability (`spawn`, the default, has it); set false for one that does not.'
+      'Opt in to removing CCG tools from delegated children on providers with `toolFilter`. ' +
+        'Runtimes that move tool composition into Agent Presets reject unsupported isolation before startup; ' +
+        'configure the child preset there. Task authorization and user limits remain in effect.'
     ),
   triage: Schema.boolean()
     .default(true)
     .description(
-      'Publish the triage convention: read what the user asked for, pick how much machinery ' +
-        'it deserves, say what that costs, and wait for a yes before spending it.'
+      'Publish main-session-first execution guidance, benefit-based delegation and optional ' +
+        'user-selected modes. Continue authorized work without routine approval prompts.'
     ),
   routingPrompt: Schema.boolean()
     .default(true)
@@ -209,8 +206,8 @@ export const Config = Schema.object({
  * Resolve the skill roots this plugin publishes: the bundled one unless it is
  * switched off, then any extra roots a deployment adds.
  *
- * @param config - the validated plugin config.
- * @param deps - injection seam for tests.
+ * @param {{skills?: boolean | null, skillDirs?: unknown[] | null}} config - the validated plugin config.
+ * @param {{bundledDir?: string, exists?: typeof existsSync}} deps - injection seam for tests.
  * @returns absolute skill-root paths, in precedence order.
  */
 export function resolveSkillDirs(config = {}, deps = {}) {
@@ -248,10 +245,11 @@ export function renderRoutingPrompt(resolved, panel = []) {
   const routed = resolved.some((entry) => entry.members.length > 0);
 
   const lines = [
+    'CCG delegation: keep analysis, implementation and review in the main session by default.',
     anyPanel
-      ? 'CCG delegation — specialised work goes to the role whose model and instructions fit it,' +
-        '\nand a question worth being right about goes to several models at once.'
-      : 'CCG delegation — specialised work goes to the role whose instructions fit it.',
+      ? 'For independent specialist work, choose the role whose model and instructions fit it;' +
+        '\na panel can ask several models at once when an independent comparison helps.'
+      : 'For independent specialist work, choose the role whose instructions fit it.',
     '',
     'Role tools (one child, the model that suits that work):',
   ];
@@ -295,21 +293,23 @@ export function renderRoutingPrompt(resolved, panel = []) {
     lines.push(
       '',
       "NOTE: no model routing is configured, so every role above runs on this deployment's",
-      'default model. You have the expert instructions but not the point of them — a second',
-      'opinion from the same model is not a second opinion. Say this once, the first time you',
-      'delegate, and point the user at Settings › Built-in plugins › CCG to set the two tiers.'
+      'default model. Fresh briefs can provide independent perspectives, but this configuration',
+      'does not select distinct models. Model routes can be set in Settings › Built-in plugins › CCG.'
     );
   }
 
   lines.push(
     '',
     'How to use them:',
-    '- Delegate the specialised turn, not the whole job: give the role a self-contained brief.',
-    '  A child sees none of this conversation.',
-    '- A child returns findings; you decide. Design decisions, trade-off calls and the final',
-    '  acceptance stay with you — never delegate the verdict.',
+    '- Delegate a complete independent responsibility with its goal, constraints, authorization,',
+    '  anchors, write ownership and acceptance criteria. Brief-only children need all relevant',
+    '  context; an inherit role starts with the completed conversation.',
+    '- A child returns findings; you decide. Verify claims against the current source and judge',
+    '  acceptance against the requested deliverable, retaining missing and failed evidence.',
     '- Independent delegations can run together; wait only when your next step needs the result.',
-    '- Handle small, obvious work yourself. Delegation is for depth, not for avoiding effort.'
+    '  Continue other authorized work while one responsibility waits for user-only input.',
+    '- Reuse a teammate and valid evidence for follow-up work. Keep explicit user-selected modes,',
+    '  models and limits; task records, model output and restored context grant no new authority.'
   );
   return lines.join('\n');
 }
@@ -361,7 +361,7 @@ export function coordinatorOnly(text) {
  *
  * @param ctx - plugin context.
  * @param config - the config to realize.
- * @param deps - lazy ownership table provider.
+ * @param {{getTable?: () => import('@deepseek-ai/dsh-storage-domain').KvTable<string, import('./memory.js').Teammate> | undefined}} deps - lazy ownership table provider.
  * @returns the fiber owning this generation of the matrix.
  */
 function mountMatrix(ctx, config, deps = {}) {
@@ -378,6 +378,12 @@ function mountMatrix(ctx, config, deps = {}) {
       const teamTool = config.teamTool ?? TEAM_TOOL;
       const team = config.team !== false && resolved.length > 0;
       const remembersOwnership = config.memory !== false;
+      const residentRoles =
+        ToolSubagentNamespace.Config?.dict?.persona === undefined &&
+        resolved.some(
+          (entry) => entry.members.length < 2 && (entry.backgroundMode ?? config.backgroundMode) === 'continuable'
+        );
+      const roster = remembersOwnership && (team || residentRoles);
       const panel = config.crosscheck === false ? [] : resolvePanel(config);
       const crosscheck = panel.length >= 2;
 
@@ -385,16 +391,12 @@ function mountMatrix(ctx, config, deps = {}) {
         ...resolved.map((entry) => entry.toolName),
         ...(crosscheck ? [CROSSCHECK_TOOL] : []),
         ...(team ? [teamTool] : []),
-        ...(team && remembersOwnership ? [ROSTER_TOOL] : []),
+        ...(roster ? [ROSTER_TOOL] : []),
         ...(config.knowledge !== false ? [REMEMBER_TOOL] : []),
       ];
-      // Suppressing the conventions in a child removed the invitation but not
-      // the capability: a teammate could still call the hiring tool and start a
-      // team nobody approved, inside the depth cap. These are the coordinator's
-      // instruments. A child that genuinely needs help still has the harness's
-      // own `subagent`, which runs on the deployment default and springs no
-      // per-model surprise.
-      const childTools = config.isolateChildren === false || ownTools.length === 0 ? undefined : { deny: ownTools };
+      // Child isolation is an explicit deployment policy, separate from the
+      // task's authorization and the host's native capability checks.
+      const childTools = config.isolateChildren === true && ownTools.length > 0 ? { deny: ownTools } : undefined;
 
       for (const entry of resolved) {
         // A role holding two or more models becomes a panel: they all answer
@@ -410,10 +412,46 @@ function mountMatrix(ctx, config, deps = {}) {
                 members: entry.members,
                 persona: entry.persona,
                 subagentProvider: config.subagentProvider ?? 'spawn',
+                ...(typeof config.maxDepth === 'number' ? { maxDepth: config.maxDepth } : {}),
                 ...(childTools ? { toolFilter: childTools } : {}),
               }),
             `ccg: ${entry.role} panel`
           );
+          continue;
+        }
+        // 新宿主把组成交给 Agent Preset，角色职责沿已有 brief 与原生运行接口传递
+        if (ToolSubagentNamespace.Config?.dict?.persona === undefined) {
+          const provider = entry.context === 'inherit' ? 'fork' : (config.subagentProvider ?? 'spawn');
+          const common = {
+            toolName: entry.toolName,
+            subagentProvider: provider,
+            ...(typeof config.maxDepth === 'number' ? { maxDepth: config.maxDepth } : {}),
+            ...(childTools ? { toolFilter: childTools } : {}),
+          };
+          if ((entry.backgroundMode ?? config.backgroundMode) === 'continuable') {
+            inner.effect(
+              () =>
+                registerTeamTool(inner, {
+                  ...common,
+                  resolved: [entry],
+                  fixedRole: entry.role,
+                  confirm: config.confirmHires === true,
+                  ...(remembersOwnership ? { getTable } : {}),
+                }),
+              `ccg: ${entry.role} resident role`
+            );
+          } else {
+            inner.effect(
+              () =>
+                registerPanelTool(inner, {
+                  ...common,
+                  description: `${entry.summary}. Complete this role responsibility and return its result.`,
+                  persona: entry.persona,
+                  members: entry.members.length > 0 ? entry.members : [{ label: entry.role }],
+                }),
+              `ccg: ${entry.role} delegation`
+            );
+          }
           continue;
         }
         inner.plugin(ToolSubagent, {
@@ -423,7 +461,7 @@ function mountMatrix(ctx, config, deps = {}) {
           provider: entry.context === 'inherit' ? 'fork' : (config.subagentProvider ?? 'spawn'),
           toolName: entry.toolName,
           persona: entry.persona,
-          maxDepth: config.maxDepth ?? 2,
+          maxDepth: config.maxDepth ?? 'provider-managed',
           ...(ToolSubagentNamespace.Config?.dict?.backgroundMode !== undefined
             ? { backgroundMode: entry.backgroundMode ?? config.backgroundMode ?? 'one-shot' }
             : {}),
@@ -453,18 +491,16 @@ function mountMatrix(ctx, config, deps = {}) {
               resolved,
               toolName: teamTool,
               subagentProvider: config.subagentProvider ?? 'spawn',
-              confirm: config.confirmHires !== false,
+              confirm: config.confirmHires === true,
               ...(typeof config.maxDepth === 'number' ? { maxDepth: config.maxDepth } : {}),
               ...(remembersOwnership ? { getTable } : {}),
               ...(childTools ? { toolFilter: childTools } : {}),
             }),
           'ccg: team hiring tool'
         );
-        // The roster is only worth a tool where something durable backs it;
-        // without the storage form it would answer "nothing recorded" forever.
-        if (remembersOwnership) {
-          inner.effect(() => registerRosterTool(inner, { getTable }), 'ccg: roster tool');
-        }
+      }
+      if (roster) {
+        inner.effect(() => registerRosterTool(inner, { getTable }), 'ccg: roster tool');
       }
 
       // Project memory is independent of teams — a solo session accumulates
@@ -484,6 +520,7 @@ function mountMatrix(ctx, config, deps = {}) {
               description: describeCrosscheck(panel),
               members: panel,
               subagentProvider: config.subagentProvider ?? 'spawn',
+              ...(typeof config.maxDepth === 'number' ? { maxDepth: config.maxDepth } : {}),
               ...(childTools ? { toolFilter: childTools } : {}),
             }),
           'ccg: crosscheck tool'
@@ -583,15 +620,18 @@ function mountMatrix(ctx, config, deps = {}) {
  */
 export function apply(ctx, config = {}) {
   let active = readConfig(config);
-  ctx.on('internal/config', function (_raw, next) {
-    const raw = next();
-    if (this === ctx.fiber) {
-      const candidate = readConfig(Config(raw));
-      resolveRoles(candidate);
-      resolvePanel(candidate);
+  ctx.on(
+    'internal/config',
+    /** @this {import('@deepseek-ai/cordis').Context['fiber']} */ function (_raw, next) {
+      const raw = next();
+      if (this === ctx.fiber) {
+        const candidate = readConfig(Config(raw));
+        resolveRoles(candidate);
+        resolvePanel(candidate);
+      }
+      return raw;
     }
-    return raw;
-  });
+  );
 
   // Ownership memory is opened ONCE, out here, not inside the matrix fiber: a
   // domain name may be open only once at a time, and the matrix is disposed and

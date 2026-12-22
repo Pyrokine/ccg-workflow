@@ -21,7 +21,7 @@
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import { z } from 'zod';
 import { defineTool as compileTool } from '@deepseek-ai/dsh-tools';
-import { directChildActivity } from './subagent.js';
+import { assertChildInactive, directChildActivity } from './subagent.js';
 
 /** @type {import('./tool-types.js').ToolCompiler} */
 const defineTool = /** @type {import('./tool-types.js').ToolCompiler} */ (compileTool);
@@ -34,6 +34,33 @@ const defineTool = /** @type {import('./tool-types.js').ToolCompiler} */ (compil
 /** Default name of the roster tool. */
 export const ROSTER_TOOL = 'ccg_roster';
 
+/** 启动与持久写入之间的认领共享于同一 domain table，登记失败时保留到确认释放 */
+const pendingClaims = new WeakMap();
+
+export function claimTeammate(table, row) {
+  const collisions = collisionsWith(rosterOf(table, row.hiredBy), row.owns);
+  if (collisions.length > 0) {
+    throw new Error(describeCollisions(collisions));
+  }
+  const claims = pendingClaims.get(table) ?? new Set();
+  pendingClaims.set(table, claims);
+  claims.add(row);
+  return () => {
+    claims.delete(row);
+    if (claims.size === 0) {
+      pendingClaims.delete(table);
+    }
+  };
+}
+
+function teammatesOf(table) {
+  const rows = new Map(table.entries());
+  for (const row of pendingClaims.get(table) ?? []) {
+    rows.set(row.childId, row);
+  }
+  return rows.values();
+}
+
 /**
  * The durable team record.
  *
@@ -41,28 +68,32 @@ export const ROSTER_TOOL = 'ccg_roster';
  * `interrupt_agent` take — so a row is directly actionable, not just
  * informative.
  */
+/** @type {z.ZodType<Teammate>} */
+const teammateSchema = z.object({
+  /** Durable session id of the hired child. */
+  childId: z.string(),
+  /** Session id of the agent that hired it; the roster is per coordinator. */
+  hiredBy: z.string(),
+  /** Workspace the hire happened in, so one machine can hold several teams. */
+  workspace: z.string().optional(),
+  role: z.string(),
+  label: z.string(),
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  /** Paths this teammate alone may write. Empty means it was given none. */
+  owns: z.array(z.string()),
+  hiredAt: z.number(),
+});
+
 export const TEAM_DOMAIN = defineDomain({
   // `UNIT_NAME_RE` is /^[a-z][a-z0-9_]*$/ — a hyphen is rejected at module load.
   name: 'ccg_team',
   version: 1,
   tables: {
-    teammates: domainTable(
+    // SDK 只调用 parse，两个 Zod 版本的 toJSONSchema 泛型声明在此适配
+    teammates: /** @type {typeof domainTable<string, Teammate>} */ (domainTable)(
       /** @type {import('@deepseek-ai/dsh-storage-domain').DomainTableSpec<string, Teammate>['valueSchema']} */ (
-        z.object({
-          /** Durable session id of the hired child. */
-          childId: z.string(),
-          /** Session id of the agent that hired it; the roster is per coordinator. */
-          hiredBy: z.string(),
-          /** Workspace the hire happened in, so one machine can hold several teams. */
-          workspace: z.string().optional(),
-          role: z.string(),
-          label: z.string(),
-          provider: z.string().optional(),
-          model: z.string().optional(),
-          /** Paths this teammate alone may write. Empty means it was given none. */
-          owns: z.array(z.string()),
-          hiredAt: z.number(),
-        })
+        /** @type {unknown} */ (teammateSchema)
       )
     ),
   },
@@ -242,7 +273,7 @@ export function rosterOf(table, hiredBy) {
     return [];
   }
   const rows = [];
-  for (const [, row] of table.entries()) {
+  for (const row of teammatesOf(table)) {
     if (row?.hiredBy === hiredBy) {
       rows.push(row);
     }
@@ -347,7 +378,7 @@ export function foreignClaimsIn(table, workspace, hiredBy) {
     return [];
   }
   const rows = [];
-  for (const [, row] of table.entries()) {
+  for (const row of teammatesOf(table)) {
     if (row?.hiredBy === hiredBy) {
       continue;
     }
@@ -429,6 +460,7 @@ export function registerRosterTool(ctx, spec) {
     rosterToolDefinition({
       ...spec,
       getSubagents: spec.getSubagents ?? (() => ctx.get('subagents')),
+      getAgents: spec.getAgents ?? (() => ctx.get('agents')),
     })
   );
 }
@@ -446,6 +478,7 @@ export function rosterToolDefinition(spec) {
   const toolName = spec.toolName ?? ROSTER_TOOL;
   const getTable = spec.getTable ?? (() => undefined);
   const getSubagents = spec.getSubagents ?? (() => undefined);
+  const getAgents = spec.getAgents ?? (() => undefined);
   const now = spec.now ?? (() => Date.now());
 
   return defineTool({
@@ -454,7 +487,7 @@ export function rosterToolDefinition(spec) {
       'Who is on your team and which files are theirs. This outlives the conversation: after a ' +
       'compaction, or in a later session, it is the only thing that still knows who owns what. ' +
       'Read it before touching a file you did not write, and before hiring someone whose files ' +
-      "may overlap. `release` hands a teammate's files back to you.",
+      'may overlap. `release` hands files back only after the host reports the teammate and its descendants inactive.',
     parameters: {
       action: {
         type: 'string',
@@ -512,11 +545,32 @@ export function rosterToolDefinition(spec) {
         if (childId === '') {
           throw new Error("ccg: release needs the teammate's subagent_id");
         }
-        const row = table.get(childId);
-        if (row === undefined || row.hiredBy !== hiredBy) {
+        const row = rosterOf(table, hiredBy).find((entry) => entry.childId === childId);
+        if (row === undefined) {
           throw new Error(`ccg: no teammate "${childId}" on your roster`);
         }
+        try {
+          await assertChildInactive(getSubagents(), hiredBy, childId, exec?.signal, getAgents());
+        } catch (error) {
+          exec?.signal?.throwIfAborted();
+          throw new Error(
+            `ccg: ownership of ${childId} is unchanged: ${error && typeof error === 'object' && 'message' in error ? (error.message ?? error) : error}. ` +
+              'Wait for this teammate and its descendants to finish, or use the native interruption ' +
+              'tool where available, then wait for readable idle/inactive status and retry release. ' +
+              'An interrupt acknowledgement or a final report alone does not establish that writes stopped.',
+            { cause: error }
+          );
+        }
         await table.delete(childId);
+        const claims = pendingClaims.get(table);
+        for (const claim of claims ?? []) {
+          if (claim.childId === childId) {
+            claims.delete(claim);
+          }
+        }
+        if (claims?.size === 0) {
+          pendingClaims.delete(table);
+        }
         const rows = rosterOf(table, hiredBy);
         const workspace = agent.session?.header?.cwd;
         return {
@@ -526,8 +580,8 @@ export function rosterToolDefinition(spec) {
           text: [
             `Released ${row.role} (${childId}). Its files are yours again: ` +
               `${row.owns.length > 0 ? row.owns.join(', ') : '(it held none)'}.`,
-            'It is still alive and still holds its own context — releasing only ends its claim on',
-            'those files. Send it nothing further about them unless you hand them back.',
+            'The host reported this teammate and its descendants idle/inactive. Releasing ownership',
+            'does not terminate resumable children; assign ownership again before sending them more work on these files.',
             '',
             formatRoster(rows, {}, foreignClaimsIn(table, workspace, hiredBy)),
           ].join('\n'),

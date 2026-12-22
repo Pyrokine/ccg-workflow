@@ -133,8 +133,10 @@ test('the declared Config schema accepts the documented shape and fills its defa
   })
 
   assert.equal(validated.subagentProvider, 'spawn')
-  assert.equal(validated.maxDepth, 2)
+  assert.equal(validated.maxDepth, 'provider-managed')
   assert.equal(validated.backgroundMode, 'one-shot')
+  assert.equal(validated.confirmHires, false)
+  assert.equal(validated.isolateChildren, false)
   assert.equal(validated.routingPrompt, true)
 
   // The schema must survive the round trip into the resolver — a dict that
@@ -153,4 +155,20 @@ test("the routing prompt states each tool's real route and never invents one", (
   const unconfigured = renderRoutingPrompt(resolveRoles())
   assert.match(unconfigured, /deployment default model/)
   assert.ok(!unconfigured.includes('big-model'))
+  assert.match(text, /main session by default/)
+  assert.match(text, /authorization/)
+  assert.match(text, /acceptance criteria/)
+  assert.match(unconfigured, /Fresh briefs can provide independent perspectives/)
+})
+
+test('explicit depth, confirmation and isolation choices survive schema validation', () => {
+  for (const maxDepth of [0, 4, 'provider-managed']) {
+    const config = Config({ maxDepth, confirmHires: true, isolateChildren: true })
+    assert.equal(config.maxDepth, maxDepth)
+    assert.equal(config.confirmHires, true)
+    assert.equal(config.isolateChildren, true)
+  }
+  for (const maxDepth of [-1, 0.5, 'unlimited']) {
+    assert.throws(() => Config({ maxDepth }))
+  }
 })

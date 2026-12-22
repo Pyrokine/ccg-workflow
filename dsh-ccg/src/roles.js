@@ -13,7 +13,11 @@
 
 import { isVolatile } from '@deepseek-ai/cosmokit';
 
-/** Read a configuration snapshot without leaking runtime references into tools. */
+/**
+ * Read a configuration snapshot without leaking runtime references into tools.
+ * @param {Record<string, unknown>} config
+ * @returns {Schemastery.TypeS<typeof import('./index.js').Config>}
+ */
 export function readConfig(config = {}) {
   return Object.fromEntries(
     Object.entries(config).map(([key, value]) => [key, isVolatile(value) ? value.get() : value])
@@ -142,7 +146,7 @@ export const ROLE_NAMES = Object.keys(ROLES);
  * the mapping that decides which model serves which role is unit-testable
  * without booting a harness.
  *
- * @param config - the validated plugin config, with no overrides by default.
+ * @param {Schemastery.TypeS<typeof import('./index.js').Config>} config - the validated plugin config, with no overrides by default.
  * @returns one entry per enabled role, in declaration order.
  * @throws {Error} If `roles` names a role that does not exist, or a role points at a
  * tier that does not exist. Both are typos that would otherwise silently
@@ -180,6 +184,7 @@ export function resolveRoles(config = {}) {
     // deployment default. Half a route is not a route — the child schema needs
     // both halves — so an incomplete pair is dropped rather than mounted as a
     // model it cannot reach.
+    /** @type {Array<{provider?: string | null, model?: string | null, maxTokens?: number | null}>} */
     const declared =
       Array.isArray(override.models) && override.models.length > 0
         ? override.models

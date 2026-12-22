@@ -91,9 +91,13 @@ test('the prompt names each tool with its real models and its real cost', () => 
 
   assert.match(text, /ccg_analyze → claude \/ opus \+ gpt \/ sol \+ grok \/ g4/)
   assert.match(text, /Cost: 5 delegations, 8 model calls\./)
-  assert.match(text, /Direct needs no permission/)
-  assert.match(text, /wait for a yes/)
-  assert.match(text, /The user overrules you/)
+  assert.match(text, /main session by default/)
+  assert.match(text, /when the user explicitly selects one/)
+  assert.match(text, /Continue authorized work without routine approval prompts/)
+  assert.match(text, /Preserve explicit user choices of mode, models, resource limits/)
+  assert.match(text, /acceptance criteria/)
+  assert.match(text, /File count alone\s*does not require a team/)
+  assert.doesNotMatch(text, /wait for a yes|follow the phases in order/)
 
   // Nothing is mounted: there is no menu to offer and no prompt to publish.
   assert.equal(renderTriagePrompt([]), '')

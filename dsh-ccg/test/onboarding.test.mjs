@@ -42,13 +42,12 @@ test('a fresh install does not promise a panel it has not got', () => {
   assert.match(routed, /several models at once/)
 })
 
-test('a fresh install says out loud that it is only half itself', () => {
+test('a fresh install states its default routing and independent brief behavior', () => {
   const bare = renderRoutingPrompt(resolveRoles({}), [])
   assert.match(bare, /no model routing is configured/)
-  // The point, not just the fact: personas without routing are most of the cost
-  // and little of the value.
-  assert.match(bare, /a second\nopinion from the same model is not a second opinion/)
-  // And where to fix it, for a user who never opens the card.
+  assert.match(bare, /Fresh briefs can provide independent perspectives/)
+  assert.match(bare, /does not select distinct models/)
+  // The configured model routes remain discoverable in Settings.
   assert.match(bare, /Settings › Built-in plugins › CCG/)
 
   // One tier is enough to be routed; the nudge must then disappear.

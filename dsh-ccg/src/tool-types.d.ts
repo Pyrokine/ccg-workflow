@@ -1,8 +1,7 @@
 import type {
-  ObjectJsonSchema,
   ObjectValueSchemaSpec,
-  ParameterJsonSchema,
   ParameterSchemaSpec,
+  ToolDefinition,
   ToolOutputDefinition,
 } from '@deepseek-ai/dsh-tools'
 
@@ -24,10 +23,5 @@ interface ToolDeclaration {
   execute(args: never, exec: InvocationContext): Promise<unknown>
 }
 
-/** The compiler replaces the authoring schemas and forwards the local callbacks. */
-export type ToolCompiler = <T extends ToolDeclaration>(
-  definition: T
-) => Omit<T, 'parameters' | 'output'> & {
-  parameters: ParameterJsonSchema
-  output: Omit<T['output'], 'schema'> & { schema: ObjectJsonSchema }
-}
+/** 编译器返回 SDK 包装后的工具定义 */
+export type ToolCompiler = <T extends ToolDeclaration>(definition: T) => ToolDefinition

@@ -241,6 +241,11 @@ test('a failed member thins the panel instead of hiding it', () => {
   ])
   assert.match(report, /\[no answer: timeout]/)
   assert.match(report, /Too few answers came back/)
+  const single = formatPanelReport('Why is it slow?', [
+    { label: 'builder', provider: 'gw', model: 'fast', ok: false, error: 'timeout' },
+  ])
+  assert.match(single, /timeout/)
+  assert.doesNotMatch(single, /Panel of 1/)
 })
 
 test('every panel definition compiles — a bad schema takes the whole tool table down', () => {
@@ -289,7 +294,8 @@ test('every panel definition compiles — a bad schema takes the whole tool tabl
     { question: 'q', answered: 1, answers: [{ label: 'a', provider: 'gw', model: 'm', ok: true, answer: 'yes' }] }
   )
   assert.ok(text[0].type === 'text')
-  assert.match(text[0].text, /Panel of 1 on: q/)
+  assert.equal(text[0].text, 'a: yes')
+  assert.doesNotMatch(text[0].text, /Panel of 1/)
 })
 
 test('tool descriptions name every member so the model knows who it is asking', () => {

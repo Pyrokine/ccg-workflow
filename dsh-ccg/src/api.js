@@ -61,7 +61,7 @@ function readTier(layer, tier) {
  * @param value - the resolved section.
  * @param user - the raw user layer, when one exists.
  * @param writable - whether the settings document accepts writes.
- * @param models - the harness model catalog, as `{provider, id, name}` entries.
+ * @param {Array<{provider: string, id: string, name?: string}>} models - the harness model catalog, as `{provider, id, name}` entries.
  * @returns the card payload.
  */
 export function buildConfigPayload(value, user, writable, models = []) {
@@ -361,7 +361,7 @@ export async function liveActivity(subagents, parentId, rows = []) {
  * loopback fence of its own beyond the one the web server already applies.
  *
  * @param ctx - a context carrying `webServer`.
- * @param deps - `{ getTable, getSubagents }`.
+ * @param {{getTable?: () => import('@deepseek-ai/dsh-storage-domain').KvTable<string, import('./memory.js').Teammate> | undefined, getSubagents?: () => import('@deepseek-ai/dsh-subagent').SubagentRuntime | undefined}} deps - `{ getTable, getSubagents }`.
  * @returns the disposer removing the route.
  */
 export function registerTeamRoute(ctx, deps = {}) {
@@ -389,7 +389,9 @@ export function registerTeamRoute(ctx, deps = {}) {
         const rows = rosterOf(table, session.trim());
         send(res, 200, buildTeamPayload(rows, await liveActivity(getSubagents(), session.trim(), rows)));
       } catch (error) {
-        send(res, 400, { error: String(error?.message ?? error) });
+        send(res, 400, {
+          error: String(error && typeof error === 'object' && 'message' in error ? (error.message ?? error) : error),
+        });
       }
     },
   });
@@ -443,7 +445,7 @@ function send(res, status, body) {
  * @param ctx - a context carrying `webServer`.
  * @param scope - the host-side settings scope for the `ccg` namespace.
  * @param snapshot - reads `{ value, user, writable }` for the current section.
- * @param catalog - resolves the model catalog the selectors offer.
+ * @param {() => Promise<Array<{provider: string, id: string, name?: string}>>} catalog - resolves the model catalog the selectors offer.
  * @returns the disposer removing the route.
  */
 export function registerConfigRoute(ctx, scope, snapshot, catalog = async () => []) {
@@ -492,7 +494,11 @@ export function registerConfigRoute(ctx, scope, snapshot, catalog = async () => 
         res.writeHead(405, { Allow: 'GET, POST' });
         res.end();
       } catch (error) {
-        send(res, error?.code === 'SETTINGS_CONFLICT' ? 409 : 400, { error: String(error?.message ?? error) });
+        send(
+          res,
+          error && typeof error === 'object' && 'code' in error && error.code === 'SETTINGS_CONFLICT' ? 409 : 400,
+          { error: String(error && typeof error === 'object' && 'message' in error ? (error.message ?? error) : error) }
+        );
       }
     },
   });

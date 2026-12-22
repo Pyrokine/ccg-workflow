@@ -80,6 +80,7 @@
     "build": "unbuild",
     "start": "node bin/ccg.mjs",
     "typecheck": "tsc --noEmit",
+    "typecheck:dsh": "tsc --project dsh-ccg/tsconfig.json",
     "prepublishOnly": "pnpm build",
     "test": "vitest run",
     "test:format": "node --test formatting.test.mjs",

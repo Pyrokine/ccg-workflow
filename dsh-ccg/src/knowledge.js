@@ -187,7 +187,7 @@ export function registerRememberTool(ctx, spec = {}) {
  *
  * Separate from registration so a test can compile this exact definition.
  *
- * @param spec - optional tool name and filesystem dependencies.
+ * @param {{toolName?: string, now?: () => number, deps?: Parameters<typeof appendNote>[2]}} spec - optional tool name and filesystem dependencies.
  * @returns the registry-ready definition.
  */
 export function rememberToolDefinition(spec = {}) {

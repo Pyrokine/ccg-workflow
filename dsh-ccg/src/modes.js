@@ -1,15 +1,4 @@
-/**
- * Triage — the front door.
- *
- * A user should be able to just say what they want. What follows should not be
- * a fixed ceremony: a one-line fix does not deserve a four-phase pipeline, and
- * a migration does not deserve a single confident guess.
- *
- * So the plugin publishes three modes and makes the main model choose one
- * openly, with its real cost, before spending anything. The menu is derived
- * from the roles actually mounted — a mode can never advertise a step the
- * deployment cannot run, or a model count that is not what will be billed.
- */
+/** Main-session execution policy and optional, explicitly selected role sequences. */
 
 /**
  * The phase a mode spends, named by the role that serves it.
@@ -32,12 +21,10 @@ const MODE_PLANS = {
 export const MODE_NAMES = ['direct', 'standard', 'deep', 'team'];
 
 const MODE_WHEN = {
-  direct: 'a one-line fix, a rename, a question you can answer by reading two files',
+  direct: 'the default for analysis, implementation and review in the main session',
   standard: 'an ordinary feature, a bug with a known cause, a contained refactor',
   deep: 'a design with real alternatives, an unclear bug, a migration, anything you would ' + 'hate to get wrong',
-  team:
-    'work that genuinely splits — several modules, several files, parts that do not wait ' +
-    'on each other — and will keep developing after the first assignment',
+  team: 'independent responsibilities that benefit from colleagues retaining their context across assignments',
 };
 
 const MODE_KEEPS = {
@@ -107,7 +94,7 @@ export function costMode(resolved, mode) {
  * The whole menu, cheapest first.
  *
  * @param resolved - output of `resolveRoles`.
- * @param options - `{ team }`; drop the team mode where nothing can be hired.
+ * @param {{team?: boolean}} options - `{ team }`; drop the team mode where nothing can be hired.
  * @returns one costed mode per offered entry in {@link MODE_NAMES}.
  */
 export function buildModeMenu(resolved, options = {}) {
@@ -118,12 +105,11 @@ export function buildModeMenu(resolved, options = {}) {
 /**
  * Render the triage convention for the system prompt.
  *
- * It asks the model to do three things a user should never have to ask for:
- * say what kind of work it thinks this is, say what running it would cost, and
- * wait for a yes when the cost is real.
+ * Ordinary work stays with the main session. The costed sequences remain
+ * available when the user explicitly chooses one.
  *
  * @param resolved - output of `resolveRoles`.
- * @param options - `{ team, teamTool }`; the team gear is offered only where
+ * @param {{team?: boolean, teamTool?: string}} options - `{ team, teamTool }`; the team gear is offered only where
  * hiring is actually mounted.
  * @returns the system-prompt section text, or '' when nothing is mounted.
  */
@@ -141,10 +127,15 @@ export function renderTriagePrompt(resolved, options = {}) {
   }
 
   const lines = [
-    'CCG triage — before working on a request, decide how much machinery it deserves.',
+    'CCG execution policy: analysis, implementation and review stay in the main session by default.',
+    'Delegate an independent responsibility when parallel progress, an unanchored review, or',
+    'isolating substantial investigation material improves the complete result. File count alone',
+    'does not require a team. Keep short lookups and tightly dependent work in the main session.',
+    'Carry the final goal, active constraints, authorization and acceptance criteria into every brief',
+    'and recovery. Verify returned claims against the requested deliverable before using them.',
     '',
-    'The user should not have to know these modes exist. Read what they asked for, pick the',
-    'mode that fits, and say which one you picked and why in one line.',
+    'Optional modes below apply when the user explicitly selects one. Their sequences and costs',
+    'describe the mounted tools; they are not a required pipeline for ordinary work.',
     '',
   ];
 
@@ -155,17 +146,11 @@ export function renderTriagePrompt(resolved, options = {}) {
       lines.push(`  ${step.tool} → ${step.models.join(' + ')}`);
     }
     if (entry.team === true) {
-      // A team's roster comes from the split, so its total is not knowable
-      // here. What IS knowable is the arithmetic — give that, and require the
-      // number to be worked out and quoted before anyone is hired. "You choose
-      // the headcount" alone is how a user ends up approving an unknown.
       lines.push(
-        `  ${teamTool} → one teammate per parallel part, on that role's own model.`,
-        '  Cost: one model call per teammate per assignment. A three-person team that takes two',
-        '  rounds each is 6 calls, plus your own turns for briefing and integration. Teammates',
-        '  keep their context between assignments, so later rounds carry a growing prefix.',
-        '  Do the arithmetic out loud before hiring — say the roster, the rounds you expect and',
-        '  the resulting number, so the user agrees to a figure rather than to a headcount.'
+        `  ${teamTool} → one teammate per independent responsibility, on that role's own model.`,
+        '  Cost grows with teammate assignments and retained context; tool counts do not predict',
+        '  token usage or autonomous model turns. Choose the roster from the work and keep any',
+        '  resource limits the user explicitly set.'
       );
     } else if (entry.steps.length > 0) {
       lines.push(
@@ -178,26 +163,18 @@ export function renderTriagePrompt(resolved, options = {}) {
 
   lines.push(
     'Rules:',
-    '- **Direct needs no permission.** If you can just do the work, do it. Asking about a',
-    "  one-line fix wastes more of the user's time than the fix costs.",
-    '- **Anything beyond Direct: say the plan and the cost, then wait for a yes.** These modes',
-    "  spend the user's money on models they are paying for; they get to decide.",
-    '- **Offer the neighbouring mode when it is close.** "This looks Standard; say deep if you',
-    '  want the panel on it too" is one sentence and saves a round trip.',
-    '- **The user overrules you.** If they name a mode, run that one, even if you would have',
-    '  picked another. If they say just do it, stop asking and work.',
+    '- Continue authorized work without routine approval prompts. Ask only for missing user-only',
+    '  information, new authority or an unapproved irreversible action; pause the dependent part',
+    '  and continue independent authorized work.',
+    '- Preserve explicit user choices of mode, models, resource limits, stopping and retry rules.',
+    '  CCG adds no default token, time, concurrency or delegation-depth limit; host limits apply.',
+    '- Choose tools and phases from the current goal and evidence. A delegated result or a phase',
+    '  ending does not complete the whole task. Keep missing and failed checks visible.',
     ...(menu.some((entry) => entry.team === true)
-      ? [
-          '- **Deep and Team are not a ranking.** Deep buys certainty about one thing by asking',
-          '  several models about it. Team buys throughput on several things by running colleagues',
-          '  at once. A hard question is Deep even if it is small; a wide job is Team even if every',
-          '  part is easy. Something both hard and wide is Deep first — settle the design and the',
-          '  contracts — then Team to build it.',
-        ]
+      ? ['- Deep requests a specialist sequence; Team requests persistent parallel colleagues.']
       : []),
-    '- Once running, follow the phases in order and report each one as it lands. If a phase',
-    '  changes what you believe, say so and re-triage instead of finishing a plan you no',
-    '  longer believe in.'
+    '- In an explicitly selected sequence, preserve its requested coverage. Update technical steps',
+    '  when evidence changes while keeping the user goal and acceptance criteria intact.'
   );
   return lines.join('\n');
 }

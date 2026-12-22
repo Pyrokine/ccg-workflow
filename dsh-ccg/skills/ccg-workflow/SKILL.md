@@ -1,150 +1,85 @@
 ---
 name: ccg-workflow
 description: >-
-  How to run a non-trivial change end to end with the CCG role tools (ccg_analyze / ccg_design /
-  ccg_build / ccg_debug / ccg_optimize / ccg_review / ccg_test) and the verify-* quality gates. Use
-  when a task is a whole feature, a refactor, a bug whose cause is not yet known, or any change large
-  enough that one straight-through attempt would be a guess.
+  Complete features, investigations and refactors with CCG role tools, optional live teammates,
+  project memory and the applicable verify-* gates. Preserve the user's goal and acceptance
+  criteria while choosing technical steps from the current evidence.
 ---
 
 # CCG workflow
 
-Seven role tools are available, each running a child agent on its own model with its own expert persona. This is how to
-chain them so the work converges instead of sprawling.
+Use the main session for ordinary analysis, implementation and review. Delegate a complete independent responsibility when parallel progress, an independent judgment or isolating substantial investigation material improves the result. Keep short lookups and tightly dependent work together.
 
-**Skip all of this for small, obvious work.** A one-line fix, a rename, a question you can answer by reading two files —
-do it yourself. Delegation buys depth, and it costs a round trip and a fresh context. Spend it only where depth is the
-thing you lack.
+## Preserve the goal throughout the work
 
-## Picking a gear
+Keep the final objective, effective constraints, acceptance objects and criteria separate from technical steps and temporary diagnostics. A completed experiment or child assignment advances its related criterion; the whole task finishes when the requested deliverable meets its acceptance criteria.
 
-Four modes. The user should not have to name one: read what they asked for, pick, say which you picked in a line, and —
-for anything past Direct — say what it costs and wait for a yes. They are paying per model call.
+For work that must survive compaction or restart, maintain a compact index in the project's existing task record: current objective, acceptance criteria, actual inputs, evidence, remaining gaps, owners and next actions. Restore those records before continuing after a task switch. Use `ccg_remember` for lasting project decisions and contracts. DSH provides native children, ownership and project memory; this plugin does not implement the Claude/Codex task-state controller.
 
-| Mode         | For                                                                                           | Runs                                                                |
-| ------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| **Direct**   | a one-line fix, a rename, a question you can answer by reading                                | you, alone                                                          |
-| **Standard** | an ordinary feature, a bug with a known cause, a contained refactor                           | design → build → review                                             |
-| **Deep**     | a design with real alternatives, an unclear bug, a migration, anything expensive to get wrong | analyze → design → build → test → review                            |
-| **Team**     | work that splits across files and will keep developing                                        | `ccg_team` — several specialists at once, each owning its own files |
+Choose methods, candidates, internal batches and verification order within the current authorization. A change to the final objective, acceptance object or completion standard needs a traceable genuine user instruction. Preserve user-set resource limits, total counts, withdrawals, stopping conditions and retry rules. Ask only for missing user-only information or new authority, pause the affected responsibility and continue independent authorized work.
 
-A role holding several models answers with all of them at once, so Deep costs more than its phase count suggests — quote
-the real number of model calls, not the number of phases. If the user names a mode, run that one. If a phase changes
-what you believe, say so and re-pick rather than finishing a plan you no longer believe in.
+## Optional modes
 
-**Deep and Team are not a ranking.** Deep buys certainty about one thing by asking several models about it. Team buys
-throughput on several things by running colleagues at once. A hard question is Deep even if it is small; a wide job is
-Team even if every part is easy. Something both hard and wide is Deep first — settle the design and the contracts — then
-Team to build it.
+The user can explicitly select one of these modes. Ordinary work does not require a named mode or an approval ceremony.
 
-## The loop
+| Mode     | Requested behavior                | Execution                                                |
+| -------- | --------------------------------- | -------------------------------------------------------- |
+| Direct   | Main-session work                 | Analyze, implement and review directly                   |
+| Standard | A specialist sequence             | Design → build → review with the mounted role tools      |
+| Deep     | A broader specialist sequence     | Analyze → design → build → test → review                 |
+| Team     | Persistent parallel collaboration | `ccg_team` with one owner per independent responsibility |
 
-| Phase         | Tool                     | Ends when                                                           |
-| ------------- | ------------------------ | ------------------------------------------------------------------- |
-| 1. Understand | `ccg_analyze`            | you can state the constraints and the options with their trade-offs |
-| 2. Design     | `ccg_design`             | the interfaces and the boundaries are settled                       |
-| 3. Build      | `ccg_build`              | the code exists and its verify command passes                       |
-| 4. Verify     | `ccg_review` + the gates | findings are triaged and critical findings are resolved             |
+Keep the coverage of an explicitly selected mode. Update technical steps when evidence changes, retaining the user's objective and acceptance criteria. A role can use several models, so a delegation count describes configured starts, not the number of model turns or the eventual bill. CCG adds no default token, time, concurrency or delegation-depth cap; the host's policy and explicit user limits still apply.
 
-Diagnose before you build when the cause is unknown (`ccg_debug`), and treat `ccg_optimize` and `ccg_test` as phases of
-their own when the task is performance or coverage rather than a feature.
+## Write a complete brief
 
-Not every task needs four phases. A well-understood change is design → build → review. An investigation may use
-`analyze → debug` and stop there, with no code at all.
+A brief-only child sees the assignment and supplied context. An `inherit` role starts with the parent's completed turns. Include the information the actual child still needs:
 
-## Writing a brief
+- The complete goal and the acceptance criterion this responsibility serves
+- The actual object, candidate, data and parameters the result must cover
+- Precise files, symbols and existing evidence to start from
+- Active constraints, authorization, exclusions and stop conditions
+- Exclusive write ownership and any shared interface contracts
+- The deliverable, acceptance evidence, remaining dependencies and reporting destination
 
-A child sees **none of this conversation**. It gets your prompt and nothing else, so an under-specified brief is the
-main way this goes wrong. Every brief carries:
+Choose roles from the work: `ccg_analyze`, `ccg_design`, `ccg_build`, `ccg_debug`, `ccg_optimize`, `ccg_review` and `ccg_test`. Role names describe responsibilities. Actual tools and permissions determine what each child can do.
 
-- **The goal** — one sentence on what the child must produce.
-- **The anchors** — the exact files, symbols and commands it should start from. Paths, not descriptions.
-- **The constraints** — what it must not change, the conventions to follow, the decisions already made (and by whom).
-- **The shape of the answer** — a diff, a report, a ranked list. Say which.
+Reuse the same teammate for follow-up work when its context remains useful. Verify returned claims against the current source or original evidence before using them. An analyst's recommendation, restored task note or child report grants no new authority.
 
-Bad: _"look at the auth code and improve it."_ Good: _"In `src/auth/session.ts`, the refresh path drops the CSRF token
-when a retry follows a 401 (see `refreshSession`, lines 40-80). Diagnose the root cause. Do not change code. Report
-ranked hypotheses with the minimal test that would confirm each."_
+## Execute and verify by consequence
 
-## The quality gates
+Understand the relevant constraints and call chain, settle shared interfaces, implement within the authorized scope and verify the changed behavior. Diagnosis, performance measurement and research can have their own requested endpoints. Choose the phases that serve the task instead of assigning a fresh specialist to every phase.
 
-Bundled beside this skill, each runnable through the shell and each documenting its own arguments:
+Collect applicable gates once the complete feature candidate is ready:
 
-| Gate              | Use it after                                                             |
-| ----------------- | ------------------------------------------------------------------------ |
-| `verify-change`   | any change — analyses the diff and flags docs that drifted               |
-| `verify-quality`  | a complex or refactored module — complexity, duplication, naming, length |
-| `verify-security` | new modules, auth/crypto/input handling, anything touching secrets       |
-| `verify-module`   | a newly created module — structure and required docs                     |
-| `gen-docs`        | creating a module — scaffolds its README and DESIGN                      |
+| Gate              | Trigger                                                                         |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `verify-change`   | Design-level changes, refactors or more than 30 changed code lines              |
+| `verify-quality`  | Complex changes and refactored modules                                          |
+| `verify-security` | New modules, refactors, auth, crypto, input handling or secret management       |
+| `verify-module`   | A newly created source module                                                   |
+| `gen-docs`        | A new module that needs documentation; preserve suitable existing documentation |
 
-They are deterministic scanners, not opinions: run them before `ccg_review` so the reviewer spends its turn on judgment
-rather than on what a script already knows. A gate's findings are input to your decision, not a verdict — a flagged line
-can still be correct.
+Read each gate's supported arguments and requested coverage. Save its machine report and command in the existing task record. Reuse evidence while the candidate, inputs, tools, arguments, configuration and coverage remain applicable. After a repair, rerun affected checks. Keep failed, timed-out, unavailable and incomplete checks visible while independent checks continue.
 
-## What stays with you
+Confirm findings against the current code and callers, fix confirmed in-scope issues and verify the affected behavior. Use independent review when its judgment can change the decision. The coordinator remains responsible for integration and final acceptance.
 
-Delegate the turn, never the decision.
+## Run a team safely
 
-- **Choosing between options is yours.** A child ranks; you pick, and you own the reason.
-- **Acceptance is yours.** Never let a child's "looks good" close a task. Read what came back and judge it — children
-  are confident about work they cannot see the context of.
-- **Integration is yours.** Children work in isolation; you watch how the pieces meet.
-- **Contradictions are signal.** When the analyzer and the reviewer disagree, that disagreement is the most valuable
-  thing you have. Resolve it explicitly instead of averaging it away.
+`ccg_team` hires a role as a resident colleague. It accepts further work through `send_message`; reports or native completion notifications deliver results according to the host API.
 
-## Running them in parallel
+Before starting, settle shared interfaces and assign disjoint `owns` paths. Record lasting interface decisions through `ccg_remember`. Start independent ready responsibilities together and continue other useful authorized work. Wait only for actual dependencies; use native notifications instead of sleep or status polling.
 
-Independent delegations can run at once — a review of one module and tests for another have nothing to say to each
-other. Wait (`run_in_background: false`) only when your next move depends on the answer.
+Hiring proceeds within the existing task authorization by default. When `confirmHires: true` is explicitly configured, the tool asks through the host before startup. A decline starts nobody. An unavailable or failed confirmation remains a visible pre-start error.
 
-Do not parallelize work that writes to the same files. Two builders editing one module will produce a conflict nobody
-asked for; sequence those, or split the work along file boundaries first.
+The ownership table prevents colliding hires in the same coordinator, including concurrent starts and writes still being persisted. Read `ccg_roster` when ownership is unclear. If storage fails after a child starts, the result reports the failure and child identity, and the current runtime retains its claim. Restore durable memory before restarting.
 
-## Running a team
+Return repairs to the current writer. To take over, confirm that the teammate and all reachable descendants have stopped, then call `ccg_roster` with `action: "release"`. A resident Session can remain listed as `running` while its actual Agent is `idle`; the registry supplies that execution state. Native interruption requests cancellation and retains queued work, so wait for the actual stopped state. Reassign ownership before resuming work on released files.
 
-`ccg_team` hires a role as a colleague instead of asking it a question: it stays alive across turns, takes more work
-through `send_message`, and reports back on its own. Use it when the job splits into substantial parts that do not wait
-on each other and will keep developing. For a single question, the role's own tool is cheaper.
+Default child tool isolation is off. Explicit `isolateChildren: true` requires a provider that supports `toolFilter`. A runtime that moves tool composition into Agent Presets rejects unsupported isolation before starting the child; configure that composition through the host.
 
-Before hiring anything:
+## Keep reusable project memory
 
-1. **Settle every shared contract.** Teammates cannot see each other. Any interface two of them meet at — a signature, a
-   schema, an event name, a file format — has to be decided and written into _both_ briefs, or each will invent a
-   reasonable version and neither will fit. Read the code and pin the contract down yourself; this is the step that
-   decides whether the team works. Record it with `ccg_remember` as you settle it — the next session should not have to
-   re-derive it, and neither should you after a compaction.
-2. **Draw the file boundaries.** Give every concurrent teammate a disjoint `owns` set. Two agents editing one file lose
-   each other's work with no error. A hire that reaches into someone else's files is refused, naming the holder, so a
-   refusal is a prompt to re-split the work — not an error to route around.
-3. **Say the roster and the cost**, then wait for a yes.
+`ccg_remember` writes `.ccg/memory.md`, which loads into later coordinator sessions in the workspace. Save lasting decisions with their reasons, shared contracts, project conventions and known traps. Keep temporary progress in the task record. Update stale memory when current source or genuine user instructions supersede it.
 
-`ccg_roster` is the durable answer to "who owns what". Read it whenever you are unsure — after a compaction it is the
-only thing that still knows, and it is the difference between routing a fix to its owner and quietly overwriting them.
-
-While they work, do not sleep or poll — a report wakes you by itself, so ending your turn _is_ how you wait, and it
-costs nothing. Say who is working on what and stop.
-
-As reports land: read each one, integrate it, and route what it implies. A teammate reporting a changed contract is the
-signal to `send_message` whoever depends on it. When integration turns up a fault in a file a live teammate owns, send
-it back to them rather than fixing it quietly — they still think they own that file, and their next assignment would
-overwrite you. Take a file back only by saying so.
-
-Then verify the whole yourself: run the thing end to end, check the contract that every part was supposed to honor, and
-review the assembled result. No teammate can see the seam it was built against.
-
-## What to write down
-
-`ccg_remember` puts one thing in `.ccg/memory.md`, which loads itself into every later session in this workspace. Use it
-the moment something is settled that would otherwise be re-argued:
-
-| Kind         | Write it when                                                                                                            |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `decision`   | you chose between real alternatives — record the reason and what you rejected, or it can only be obeyed, never revisited |
-| `contract`   | two parts must agree: a signature, a schema, an event name, a file format                                                |
-| `convention` | this project does something in a way a newcomer would guess wrong                                                        |
-| `gotcha`     | something looks fine and is not                                                                                          |
-
-Not a log of what happened. The transcript is that already, and a memory that fills with narration stops being worth
-loading. If you find a note is wrong or out of date, say so and fix the file — a stale note does more damage than a
-missing one.
+Before delivery, compare the complete request with the assembled result and evidence for each acceptance criterion. State the functional result and any verification gap that affects acceptance. Preserve the continuation for an unfinished criterion rather than declaring the whole task complete from a local success.

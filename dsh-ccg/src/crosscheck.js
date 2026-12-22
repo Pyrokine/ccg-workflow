@@ -63,11 +63,12 @@ export function memberLabel(member) {
  * common two-model deployment. Members that would ask the same model the same
  * way are collapsed — a panel of clones is a slower single call.
  *
- * @param config - the validated plugin config.
+ * @param {Schemastery.TypeS<typeof import('./index.js').Config>} config - the validated plugin config.
  * @returns the resolved members, in declaration order.
  * @throws {Error} If a member is incomplete or names a role that does not exist.
  */
 export function resolvePanel(config = {}) {
+  /** @type {NonNullable<Schemastery.TypeS<typeof import('./index.js').Config>['panel']>} */
   const declared =
     Array.isArray(config.panel) && config.panel.length > 0
       ? config.panel
@@ -78,7 +79,7 @@ export function resolvePanel(config = {}) {
               ? { provider: entry.provider, model: entry.model, label: tier }
               : undefined;
           })
-          .filter(Boolean);
+          .filter((entry) => entry !== undefined);
 
   const seen = new Set();
   const members = [];
@@ -88,7 +89,7 @@ export function resolvePanel(config = {}) {
     if (provider === '' || model === '') {
       throw new Error('ccg: every panel member needs both a provider and a model');
     }
-    if (member.role !== undefined && ROLES[member.role] === undefined) {
+    if (member.role !== undefined && (typeof member.role !== 'string' || ROLES[member.role] === undefined)) {
       throw new Error(
         `ccg: panel member names unknown role "${member.role}"; valid roles are ${Object.keys(ROLES).join(', ')}`
       );
@@ -122,7 +123,7 @@ export function resolvePanel(config = {}) {
  * @param persona - persona applied to every member, when the panel has one.
  * @returns the child's prompt text.
  */
-export function buildMemberPrompt(member, question, context, persona) {
+export function buildMemberPrompt(member, question, context, persona, parallel = true) {
   const parts = [];
   const own = member.role !== undefined ? ROLES[member.role]?.persona : undefined;
   if (own ?? persona) {
@@ -131,7 +132,11 @@ export function buildMemberPrompt(member, question, context, persona) {
   if (member.lens !== undefined) {
     parts.push(`Answer through this lens specifically: ${member.lens}`);
   }
-  parts.push(PANEL_FRAMING);
+  parts.push(
+    parallel
+      ? PANEL_FRAMING
+      : 'Complete the assigned responsibility and report the result, evidence and remaining gaps.'
+  );
   if (context) {
     parts.push(`Shared context:\n${context}`);
   }
@@ -158,6 +163,10 @@ function contentText(blocks) {
  * @returns the model-facing report.
  */
 export function formatPanelReport(question, answers) {
+  if (answers.length === 1) {
+    const [answer] = answers;
+    return `${answer.label}: ${answer.ok ? answer.answer.trim() : `[no answer: ${answer.error}]`}`;
+  }
   const lines = [`Panel of ${answers.length} on: ${question}`, ''];
   for (const answer of answers) {
     // A member with no label of its own is already named by its route; saying
@@ -249,8 +258,6 @@ export function panelToolDefinition(spec) {
   const { toolName, description, members, persona } = spec;
   const provider = spec.subagentProvider ?? 'spawn';
   const getSubagents = spec.getSubagents ?? (() => undefined);
-  // Members answer a question; they do not run the plugin. Without this a panel
-  // member could open a panel of its own inside the depth cap.
   const toolFilter = spec.toolFilter;
 
   return defineTool({
@@ -346,18 +353,29 @@ export function panelToolDefinition(spec) {
       const runs = members.map(
         /** @returns {Promise<PanelAnswer>} */ async (member) => {
           const label = memberLabel(member);
-          const route = { label, provider: member.provider, model: member.model };
+          const route = {
+            label,
+            provider: member.provider ?? 'deployment default',
+            model: member.model ?? 'deployment default',
+          };
           try {
             const result = await collectSubagentResult(subagents, provider, {
               label: `${String(args.description ?? toolName)} · ${label}`,
-              prompt: [{ type: 'text', text: buildMemberPrompt(member, question, context, persona) }],
+              prompt: [
+                { type: 'text', text: buildMemberPrompt(member, question, context, persona, members.length > 1) },
+              ],
               parent,
               signal: exec?.signal,
-              agentOptions: {
-                provider: member.provider,
-                model: member.model,
-                ...(typeof member.maxTokens === 'number' ? { maxTokens: member.maxTokens } : {}),
-              },
+              ...(member.provider && member.model
+                ? {
+                    agentOptions: {
+                      provider: member.provider,
+                      model: member.model,
+                      ...(typeof member.maxTokens === 'number' ? { maxTokens: member.maxTokens } : {}),
+                    },
+                  }
+                : {}),
+              ...(typeof spec.maxDepth === 'number' ? { maxDepth: spec.maxDepth } : {}),
               ...(toolFilter ? { toolFilter } : {}),
             });
             const answer = contentText(result?.output).trim();
@@ -383,7 +401,13 @@ export function panelToolDefinition(spec) {
           } catch (error) {
             // One member failing is a thinner panel, not a failed call — the
             // reader still gets the answers that did come back.
-            return { ...route, ok: false, error: String(error?.message ?? error) };
+            return {
+              ...route,
+              ok: false,
+              error: String(
+                error && typeof error === 'object' && 'message' in error ? (error.message ?? error) : error
+              ),
+            };
           }
         }
       );

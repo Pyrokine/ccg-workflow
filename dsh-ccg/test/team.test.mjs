@@ -16,16 +16,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { resolveRoles } from '../src/roles.js'
+import { rosterToolDefinition } from '../src/memory.js'
 import {
   buildTeammatePersona,
   buildTeammatePrompt,
-  confirmHire,
   describeTeam,
   formatHireReport,
   HIRE_APPROVE,
   HIRE_DECLINE,
   HIRE_QUESTION_ID,
-  hireApprovalQuestion,
   readApproval,
   renderTeamPrompt,
   teammateRoute,
@@ -46,6 +45,22 @@ function stubSubagents() {
     async startContinuable(spec) {
       calls.push(spec)
       return { childId: 'child-42', messageId: 'msg-1' }
+    },
+  }
+}
+
+/** Stable shared domain handle; reads expose only completed writes. */
+function ownershipTable() {
+  const rows = new Map()
+  return {
+    rows,
+    get: (id) => rows.get(id),
+    entries: () => rows.entries(),
+    async put(id, value) {
+      rows.set(id, value)
+    },
+    async delete(id) {
+      return rows.delete(id)
     },
   }
 }
@@ -202,7 +217,9 @@ test("hiring starts a continuable child on the role's own model, wearing its per
 
   // `owns` comes back normalized — the trailing slash is dropped so that
   // `src/parse/` and `src/parse` cannot be handed to two different teammates.
-  assert.deepEqual(result, {
+  const { note, ...hire } = result
+  assert.match(note, /memory.*unavailable/i)
+  assert.deepEqual(hire, {
     hired: true,
     childId: 'child-42',
     role: 'builder',
@@ -262,31 +279,29 @@ test('alpha hiring returns the stable child id with parent delivery and automati
   assert.deepEqual(rows.get('alpha-child').owns, ['src/parser.js'])
 })
 
-test('an alpha activation failing to start creates no ghost owner', async () => {
+test('an alpha activation failing to start leaves no ghost owner and permits a retry', async () => {
+  const table = ownershipTable()
+  let attempts = 0
   const subagents = {
     async startActivation() {
-      throw new Error('publication cancelled')
+      attempts += 1
+      if (attempts === 1) {
+        throw new Error('publication cancelled')
+      }
+      return { childId: 'retry-child', async dispose() {} }
     },
   }
   const { definition } = hiringTool(TIERS, subagents, {
     confirm: false,
-    getTable: () => ({
-      entries: () => [],
-      async put() {
-        assert.fail('ghost owner')
-      },
-    }),
+    getTable: () => table,
   })
-  await assert.rejects(
-    definition.execute(
-      { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser.js'] },
-      {
-        agent: { id: 'parent-1' },
-        signal: new AbortController().signal,
-      }
-    ),
-    /publication cancelled/
-  )
+  const args = { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser.js'] }
+  const exec = { agent: { id: 'parent-1' }, signal: new AbortController().signal }
+  await assert.rejects(definition.execute(args, exec), /publication cancelled/)
+  assert.equal(table.rows.size, 0)
+  assert.equal((await definition.execute(args, exec)).childId, 'retry-child')
+  assert.equal(table.rows.size, 1)
+  assert.equal(table.rows.get('retry-child').hiredBy, 'parent-1')
 })
 
 test('the alpha team convention waits for completion notifications and accepts earlier messages', () => {
@@ -385,7 +400,8 @@ test('the team convention carries the two rules that keep concurrent agents safe
   // Observed live: the coordinator patched a file it had assigned to a
   // still-alive teammate. One writer per file has to bind the coordinator too.
   assert.match(text, /This binds YOU too/)
-  assert.match(text, /taking it back/)
+  assert.match(text, /ccg_roster release after/)
+  assert.match(text, /teammate and its descendants idle/)
   // And how to wait, since sleeping is the obvious wrong answer.
   assert.match(text, /finishing your turn IS how you wait/)
   // And when a team is the wrong tool.
@@ -415,10 +431,10 @@ test('triage offers the team as a fourth gear', () => {
 
   const text = renderTriagePrompt(resolved, { team: true })
   assert.match(text, /\*\*Team\*\*/)
-  // The sequential gears quote a total; the team cannot, because its roster
-  // comes from the split — so it quotes the rate and demands the arithmetic.
+  // Explicit sequences count their mounted tools; persistent teams retain
+  // context and may take several autonomous turns for one assignment.
   assert.match(text, /Cost: 3 delegations, 3 model calls\./)
-  assert.match(text, /Cost: one model call per teammate per assignment/)
+  assert.match(text, /Cost grows with teammate assignments and retained context/)
 
   // And with a panel role in the mix, the sequential total counts every member
   // — the gear that costs more than its phase count must say so.
@@ -437,7 +453,7 @@ test('triage offers the team as a fourth gear', () => {
     { team: true }
   )
   assert.match(panelled, /Cost: 3 delegations, 4 model calls\./)
-  assert.match(text, /Deep and Team are not a ranking/)
+  assert.match(text, /Deep requests a specialist sequence; Team requests persistent parallel colleagues/)
 })
 
 test('a deployment that cannot hire is never offered the team gear', () => {
@@ -476,12 +492,12 @@ test("a teammate is started without this plugin's own tools", async () => {
   assert.equal(subagents.calls[1].request.toolFilter, undefined)
 })
 
-test('the team gear quotes arithmetic, not just a headcount', () => {
+test('team costs describe assignments and context while preserving user limits', () => {
   const text = renderTriagePrompt(resolveRoles(TIERS), { team: true })
-  assert.match(text, /one model call per teammate per assignment/)
-  assert.match(text, /is 6 calls/)
-  // A user who approves "3 people" has approved a headcount, not a figure.
-  assert.match(text, /Do the arithmetic out loud before hiring/)
+  assert.match(text, /Cost grows with teammate assignments and retained context/)
+  assert.match(text, /do not predict\s*token usage or autonomous model turns/)
+  assert.match(text, /resource limits the user explicitly set/)
+  assert.match(text, /CCG adds no default token, time, concurrency or delegation-depth limit/)
 })
 
 test('the convention forbids reviewing work that does not exist yet', () => {
@@ -564,6 +580,7 @@ test('hiring retires dead rows before it checks for a collision', async () => {
 test('hiring asks first, and a decline starts nobody', async () => {
   const questions = stubQuestions(answering(HIRE_DECLINE))
   const { definition, subagents } = hiringTool(TIERS, stubSubagents(), {
+    confirm: true,
     getUserQuestions: () => questions,
   })
 
@@ -594,6 +611,7 @@ test('hiring asks first, and a decline starts nobody', async () => {
 test('an approval hires exactly once, and asking is skippable by configuration', async () => {
   const questions = stubQuestions(answering(HIRE_APPROVE))
   const { definition, subagents } = hiringTool(TIERS, stubSubagents(), {
+    confirm: true,
     getUserQuestions: () => questions,
   })
 
@@ -627,66 +645,260 @@ test('the gate fails closed on an answer it cannot read', () => {
   assert.equal(readApproval({ answers: [{ id: HIRE_QUESTION_ID }] }), false)
 })
 
-test('a deployment where nobody can answer hires rather than deadlocks', async () => {
-  const question = hireApprovalQuestion({
-    role: 'builder',
-    label: 'x',
-    route: 'gw / m',
-    owns: [],
-    brief: 'do it',
+test('default hiring continues authorized work without a confirmation', async () => {
+  const questions = stubQuestions(answering(HIRE_DECLINE))
+  const { definition, subagents } = hiringTool(TIERS, stubSubagents(), {
+    getUserQuestions: () => questions,
   })
+  const result = await definition.execute(
+    { role: 'builder', description: 'parser', prompt: 'Implement the parser.' },
+    { agent: { id: 'parent-1' } }
+  )
+  assert.equal(result.hired, true)
+  assert.equal(subagents.calls.length, 1)
+  assert.equal(questions.asked.length, 0)
+  assert.equal(subagents.calls[0].request.maxDepth, undefined)
+  assert.equal(subagents.calls[0].request.toolFilter, undefined)
+})
 
-  // No service at all (a deployment that mounts none).
-  assert.deepEqual(await confirmHire(undefined, question, {}), { approved: true })
-
-  // Registered, but with no UI provider behind it, or asked by a delegated
-  // caller: both mean there is no human at the other end. A gate nobody can
-  // answer is a deadlock, not a guard.
-  for (const code of ['NO_PROVIDER', 'DELEGATED_CALLER', 'CALLER_NOT_LIVE']) {
-    const failing = {
-      ask: async () => {
-        const error = new Error(code)
-        error.code = code
-        throw error
+test('explicit confirmation fails visibly before startup when no answer can be obtained', async () => {
+  const unavailable = [
+    undefined,
+    ...['NO_PROVIDER', 'DELEGATED_CALLER', 'CALLER_NOT_LIVE', 'approval transport failed'].map((code) => ({
+      async ask() {
+        throw Object.assign(new Error(code), { code })
       },
-    }
-    assert.deepEqual(await confirmHire(failing, question, {}), { approved: true })
+    })),
+  ]
+  for (const questions of unavailable) {
+    const { definition, subagents } = hiringTool(TIERS, stubSubagents(), {
+      confirm: true,
+      getUserQuestions: () => questions,
+    })
+    await assert.rejects(
+      definition.execute(
+        { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser.js'] },
+        { agent: { id: 'parent-1' } }
+      ),
+      /confirmation|approval|NO_PROVIDER|DELEGATED_CALLER|CALLER_NOT_LIVE/i
+    )
+    assert.equal(subagents.calls.length, 0)
   }
 })
 
-test('an unexpected failure hires but says so; a cancelled turn just ends', async () => {
-  const question = hireApprovalQuestion({
-    role: 'builder',
-    label: 'x',
-    route: 'gw / m',
-    owns: [],
-    brief: 'do it',
+test('cancelling explicit confirmation preserves the cancellation and starts nobody', async () => {
+  const controller = new AbortController()
+  const cancelled = new Error('cancelled while waiting for confirmation')
+  const questions = stubQuestions(() => {
+    controller.abort(cancelled)
+    throw cancelled
   })
-  const broken = {
-    ask: async () => {
-      throw new Error('the panel exploded')
+  const { definition, subagents } = hiringTool(TIERS, stubSubagents(), {
+    confirm: true,
+    getUserQuestions: () => questions,
+  })
+  await assert.rejects(
+    definition.execute(
+      { role: 'builder', description: 'parser', prompt: 'Implement parser' },
+      { agent: { id: 'parent-1' }, signal: controller.signal }
+    ),
+    (error) => error === cancelled
+  )
+  assert.equal(subagents.calls.length, 0)
+})
+
+test('the team convention preserves explicit approvals without imposing a default approval ceremony', () => {
+  const text = renderTeamPrompt(resolveRoles(TIERS))
+  assert.match(text, /authoriz/i)
+  assert.match(text, /confirmHires|opt.in|explicit.*confirm/i)
+  assert.doesNotMatch(text, /Each hire asks the user to approve it/)
+  assert.doesNotMatch(text, /Editing it yourself is right only once you have\s*said you are taking it back/)
+  assert.match(text, /ccg_roster|release/)
+  // A declined explicit approval keeps its existing meaning.
+  assert.match(text, /declin/i)
+})
+
+test('shared-table claims survive definition rebuilds without serializing independent hires', async (t) => {
+  for (const api of ['startContinuable', 'startActivation']) {
+    for (const scenario of [
+      { name: 'overlapping', owns: ['src/parser/token.js'], parent: 'parent-1', collision: true },
+      { name: 'disjoint', owns: ['src/render'], parent: 'parent-1', collision: false },
+      { name: 'other coordinator', owns: ['src/parser'], parent: 'parent-2', collision: false },
+    ]) {
+      await t.test(`${api}: ${scenario.name}`, async () => {
+        const table = ownershipTable()
+        const calls = []
+        let firstStarted
+        const starting = new Promise((resolve) => {
+          firstStarted = resolve
+        })
+        let finishStartup
+        const startup = new Promise((resolve) => {
+          finishStartup = resolve
+        })
+        const subagents = {
+          async [api](spec) {
+            const childId = `child-${calls.length + 1}`
+            calls.push(spec)
+            firstStarted()
+            await startup
+            return { childId, async dispose() {} }
+          },
+        }
+        const initial = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+        const rebuilt = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+        const args = { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser'] }
+        const first = initial.execute(args, { agent: { id: 'parent-1' } })
+        await starting
+        const second = rebuilt.execute({ ...args, owns: scenario.owns }, { agent: { id: scenario.parent } })
+        const finishing = Promise.allSettled([first, second])
+        await new Promise((resolve) => setImmediate(resolve))
+        const concurrentStarts = calls.length
+        finishStartup()
+        const outcomes = await finishing
+        assert.equal(concurrentStarts, scenario.collision ? 1 : 2)
+        assert.equal(outcomes[0].status, 'fulfilled')
+        assert.equal(outcomes[1].status, scenario.collision ? 'rejected' : 'fulfilled')
+        if (outcomes[1].status === 'rejected') {
+          assert.match(outcomes[1].reason.message, /owns|overlap|claim|ownership/i)
+        }
+        assert.equal(table.rows.size, scenario.collision ? 1 : 2)
+      })
+    }
+  }
+})
+
+test('claims remain exclusive until the ownership write is durable', async () => {
+  const table = ownershipTable()
+  let saving
+  const saveStarted = new Promise((resolve) => {
+    saving = resolve
+  })
+  let finishSave
+  const save = new Promise((resolve) => {
+    finishSave = resolve
+  })
+  const put = table.put
+  table.put = async (id, value) => {
+    saving()
+    await save
+    await put(id, value)
+  }
+  const subagents = stubSubagents()
+  const definition = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+  const args = { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser'] }
+  const exec = { agent: { id: 'parent-1' } }
+  const first = definition.execute(args, exec)
+  await saveStarted
+  const rebuilt = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+  const second = rebuilt.execute(args, exec)
+  const finishing = Promise.allSettled([first, second])
+  await new Promise((resolve) => setImmediate(resolve))
+  const startsBeforeCommit = subagents.calls.length
+  finishSave()
+  const outcomes = await finishing
+  assert.equal(startsBeforeCommit, 1)
+  assert.equal(outcomes[0].status, 'fulfilled')
+  assert.equal(outcomes[1].status, 'rejected')
+  assert.equal(table.rows.size, 1)
+})
+
+test('ownership storage failures are visible and an unrecorded writer cannot silently lose its claim', async () => {
+  const table = ownershipTable()
+  table.put = async () => {
+    throw new Error('ownership storage offline')
+  }
+  let starts = 0
+  let stopped = 0
+  const subagents = {
+    async startActivation() {
+      starts += 1
+      return {
+        childId: `unrecorded-${starts}`,
+        async dispose() {
+          stopped += 1
+        },
+      }
     },
   }
-
-  // Never silently: a confirmation that did not happen is reported, so it
-  // cannot be mistaken for one that was given.
-  const outcome = await confirmHire(broken, question, {})
-  assert.equal(outcome.approved, true)
-  assert.match(outcome.note, /without a confirmation/)
-  assert.match(outcome.note, /the panel exploded/)
-  assert.match(
-    formatHireReport({ hired: true, ...outcome, childId: 'c', role: 'r', label: 'l', route: 'gw / m' }),
-    /without a confirmation/
-  )
-
-  // An aborted turn is not a verdict on the hire; it ends the call.
-  await assert.rejects(() => confirmHire(broken, question, { signal: { aborted: true } }), /the panel exploded/)
+  const args = { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser'] }
+  const exec = { agent: { id: 'parent-1' } }
+  const definition = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+  let result
+  let failure
+  try {
+    result = await definition.execute(args, exec)
+  } catch (error) {
+    failure = error
+  }
+  const message = failure?.message ?? result?.note ?? ''
+  assert.match(message, /ownership storage offline/)
+  if (starts > stopped) {
+    assert.match(message, /unrecorded-1/)
+    const before = starts
+    const rebuilt = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+    await assert.rejects(rebuilt.execute(args, exec), /owns|overlap|claim|ownership/i)
+    assert.equal(starts, before)
+  }
 })
 
-test('the convention tells the coordinator not to ask the same thing twice', () => {
-  const text = renderTeamPrompt(resolveRoles(TIERS))
-  assert.match(text, /Each hire asks the user to approve it/)
-  assert.match(text, /do not also ask for permission in prose/)
-  // A decline is an outcome to work with, not an obstacle to route around.
-  assert.match(text, /never route around it/)
+test('an unrecorded owner stays visible and releases only after native idle confirmation', async () => {
+  const table = ownershipTable()
+  const put = table.put
+  table.put = async () => {
+    throw new Error('ownership storage offline')
+  }
+  let starts = 0
+  let status = 'running'
+  const subagents = {
+    async startActivation() {
+      starts += 1
+      return { childId: `unrecorded-${starts}`, async dispose() {} }
+    },
+    async listDescendants() {
+      return [
+        { kind: 'child', id: 'unrecorded-1', parentId: 'parent-1', depth: 1, mode: 'continuable', activity: 'running' },
+      ]
+    },
+  }
+  const args = { role: 'builder', description: 'parser', prompt: 'Implement parser', owns: ['src/parser'] }
+  const exec = { agent: { id: 'parent-1' } }
+  const hire = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+  const result = await hire.execute(args, exec)
+  assert.match(result.note, /ownership storage offline/)
+  assert.equal(table.rows.size, 0)
+  const roster = rosterToolDefinition({
+    getTable: () => table,
+    getSubagents: () => subagents,
+    getAgents: () => ({ get: (id) => ({ id, status }) }),
+  })
+  const listed = await roster.execute({ action: 'list' }, exec)
+  assert.equal(listed.count, 1)
+  assert.match(listed.text, /unrecorded-1/)
+  const release = { action: 'release', subagent_id: 'unrecorded-1' }
+  await assert.rejects(roster.execute(release, exec), /ownership.*unchanged/i)
+  assert.equal((await roster.execute({ action: 'list' }, exec)).count, 1)
+  status = 'idle'
+  assert.equal((await roster.execute(release, exec)).released, 'unrecorded-1')
+  assert.equal((await roster.execute({ action: 'list' }, exec)).count, 0)
+  table.put = put
+  const rebuilt = hiringTool(TIERS, subagents, { getTable: () => table }).definition
+  const replacement = await rebuilt.execute(args, exec)
+  assert.equal(replacement.childId, 'unrecorded-2')
+  assert.deepEqual(table.rows.get('unrecorded-2').owns, ['src/parser'])
+})
+
+test('an already cancelled hire starts no child', async () => {
+  const controller = new AbortController()
+  const cancelled = new Error('cancel hire before startup')
+  controller.abort(cancelled)
+  const { definition, subagents } = hiringTool()
+  await assert.rejects(
+    definition.execute(
+      { role: 'builder', description: 'parser', prompt: 'Implement parser' },
+      { agent: { id: 'parent-1' }, signal: controller.signal }
+    ),
+    (error) => error === cancelled
+  )
+  assert.equal(subagents.calls.length, 0)
 })
