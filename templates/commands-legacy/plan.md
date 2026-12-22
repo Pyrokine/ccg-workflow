@@ -20,6 +20,10 @@ $ARGUMENTS
 
 ## 多模型调用规范
 
+模型、工具、fresh／fork／resume 和层级由实际执行 Agent 按职责与完整成本自评，所有模型档位保持 max；默认不新增并发数、token、时长、深度或后台工具权限上限，用户明确限制与宿主能力继续生效
+
+路由与协作遵循 `~/.claude/.ccg/engine/model-router.md` 和 `phase-guide.md § 6`，原生 Claude route 使用宿主能力，以下 wrapper 示例用于已配置的外部 route；显式多模型功能保留，角色视角按实际问题分配，结论回到当前源码及证据核实
+
 **工作目录**：
 
 - `{{WORKDIR}}`： **必须通过 Bash 执行 `pwd`（Unix）或 `cd`（Windows CMD）获取当前工作目录的绝对路径**，禁止从 `$HOME`
@@ -43,7 +47,6 @@ Bash({
     "EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "简短描述"
 })
 ```
@@ -55,23 +58,17 @@ Bash({
 | 分析 | `~/.claude/.ccg/prompts/{{BACKEND_PRIMARY}}/analyzer.md`  | `~/.claude/.ccg/prompts/{{FRONTEND_PRIMARY}}/analyzer.md`  |
 | 规划 | `~/.claude/.ccg/prompts/{{BACKEND_PRIMARY}}/architect.md` | `~/.claude/.ccg/prompts/{{FRONTEND_PRIMARY}}/architect.md` |
 
-**会话复用**：每次调用返回 `SESSION_ID: xxx`（通常由 wrapper 输出）， **必须保存**以供后续 `/ccg:execute` 使用。
+**会话复用**：记录实际宿主返回的可续接身份及来源，wrapper 的后端身份使用 `BACKEND_SESSION`，兼容读取旧计划中的 `CODEX_SESSION`；原生调用按宿主实际身份续接，无可恢复身份时保持缺失，后续执行使用必要上下文创建新身份
 
-**等待后台任务**（最大超时 600000ms = 10 分钟）：
+**等待后台任务**
 
-```
-TaskOutput({ task_id: "<task_id>", block: true, timeout: 600000 })
-```
+使用当前宿主实际支持的等待工具与完成通知，参数按当次 schema 选择；普通问答和持续修复保留原执行者，独立工作按自己的实际前置条件继续
 
 **重要**：
 
-- 必须指定 `timeout: 600000`，否则默认只有 30 秒会导致提前超时
-- 若 10 分钟后仍未完成，继续用 `TaskOutput` 轮询， **绝对不要 Kill 进程**
-- 若因等待时间过长跳过了等待， **必须调用 `AskUserQuestion` 询问用户选择继续等待还是 Kill Task**
-- ⛔ **前端模型失败必须重试**：若前端模型调用失败（非零退出码或输出包含错误信息），最多重试 2 次（间隔 5 秒）。仅当 3
-  次全部失败时才跳过前端模型结果并使用单模型结果继续。
-- ⛔ **后端模型结果必须等待**：后端模型执行时间较长（5-15 分钟）属于正常。TaskOutput 超时后必须继续用 TaskOutput 轮询，*
-  _绝对禁止在后端模型未返回结果时直接跳过或继续下一阶段_*。已启动的后端任务若被跳过 = 浪费 token + 丢失结果。
+回执缺失或等待超时时保留启动未知和原写入归属，通过原调用与宿主记录核对受理情况，确认未受理后再重试；实际错误可恢复时按证据修正，失败、不可用和未完成分别保留
+
+暂停或取消时停止新增调度并保存工作点，实际进程、子进程及写入结束后再释放或转移归属，已有有效成果保持可复用
 
 ---
 
@@ -87,8 +84,7 @@ TaskOutput({ task_id: "<task_id>", block: true, timeout: 600000 })
 
 **Prompt 增强**（按 `/ccg:enhance`
 的逻辑执行）：分析 $ARGUMENTS 的意图、缺失信息、隐含假设，补全为结构化需求（明确目标、技术约束、范围边界、验收标准），
-**用增强结果替代原始 $
-ARGUMENTS** 用于后续所有阶段。
+**整理后的需求保留原始目标、明确限制和验收条件，假设单独标明；后续派发同时传递当前有效合同**
 
 #### 1.2 上下文检索
 
@@ -96,8 +92,8 @@ ARGUMENTS** 用于后续所有阶段。
 
 ```
 {{MCP_SEARCH_TOOL}}({
-  query: "<基于增强后需求构建的语义查询>",
-  project_root_path: "{{WORKDIR}}"
+  {{MCP_SEARCH_PARAM}}: "<基于增强后需求构建的语义查询>",
+  {{MCP_SEARCH_ROOT}}: "{{WORKDIR}}"
 })
 ```
 
@@ -136,7 +132,7 @@ ARGUMENTS** 用于后续所有阶段。
    - 关注：UI/UX 影响、用户体验、视觉设计
    - OUTPUT: 多角度解决方案 + 优劣势分析
 
-用 `TaskOutput` 等待两个模型的完整结果。 **📌 保存 SESSION_ID**（`CODEX_SESSION` 和 `FRONTEND_SESSION`）。
+使用实际宿主的等待与完成机制取得两路结果，记录真实可续接身份；wrapper 后端记录为 `BACKEND_SESSION`，前端记录为 `FRONTEND_SESSION`，无可恢复身份时注明缺失
 
 #### 2.2 交叉验证
 
@@ -144,18 +140,18 @@ ARGUMENTS** 用于后续所有阶段。
 
 1. **识别一致观点**（强信号）
 2. **识别分歧点**（需权衡）
-3. **互补优势**：后端逻辑以 {{BACKEND_PRIMARY}} 为准，前端设计以 {{FRONTEND_PRIMARY}} 为准
+3. **结论核实**：双方建议回到当前要求、源码与证据判断，模型与职责分别选择
 4. **逻辑推演**：消除方案中的逻辑漏洞
 
 #### 2.3（可选但推荐）双模型产出“计划草案”
 
 为降低 Claude 合成计划的遗漏风险，可并行让两个模型输出“计划草案”（仍然 **不允许**修改文件）：
 
-1. **{{BACKEND_PRIMARY}} 计划草案**（后端权威）：
+1. **{{BACKEND_PRIMARY}} 计划草案**（当前后端视角）：
    - ROLE_FILE: `~/.claude/.ccg/prompts/{{BACKEND_PRIMARY}}/architect.md`
    - OUTPUT: Step-by-step plan + pseudocode（重点：数据流/边界条件/错误处理/测试策略）
 
-2. **{{FRONTEND_PRIMARY}} 计划草案**（前端权威）：
+2. **{{FRONTEND_PRIMARY}} 计划草案**（当前前端视角）：
    - ROLE_FILE: `~/.claude/.ccg/prompts/{{FRONTEND_PRIMARY}}/architect.md`
    - OUTPUT: Step-by-step plan + pseudocode（重点：信息架构/交互/可访问性/视觉一致性）
 
@@ -197,8 +193,8 @@ ARGUMENTS** 用于后续所有阶段。
 
 ### SESSION_ID（供 /ccg:execute 使用）
 
-- CODEX_SESSION: <session_id>
-- FRONTEND_SESSION: <session_id>
+- BACKEND_SESSION: <实际返回的可续接身份，缺失时注明>
+- FRONTEND_SESSION: <实际返回的可续接身份，缺失时注明>
 ```
 
 ### ⛔ Phase 2 结束：计划交付（非执行）
@@ -272,7 +268,6 @@ ARGUMENTS** 用于后续所有阶段。
 
 1. **仅规划不实施** – 本命令不执行任何代码变更
 2. **不问 Y/N** – 只展示计划，让用户决定下一步
-3. **信任规则** – 后端以 {{BACKEND_PRIMARY}} 为准，前端以 {{FRONTEND_PRIMARY}} 为准
+3. **结论依据**：模型建议按当前要求、源码与证据核实
 4. 外部模型对文件系统 **零写入权限**
-5. **SESSION_ID 交接** – 计划末尾必须包含 `CODEX_SESSION` / `FRONTEND_SESSION`（供 `/ccg:execute resume <SESSION_ID>`
-   使用）
+5. **执行身份交接**：记录可用的 `BACKEND_SESSION` / `FRONTEND_SESSION` 或真实原生身份，缺失时注明；旧计划的 `CODEX_SESSION` 继续兼容，执行时按实际宿主续接

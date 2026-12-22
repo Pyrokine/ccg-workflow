@@ -221,7 +221,7 @@ async function confirmCodexInstall(isZh: boolean): Promise<boolean> {
   console.log('    ~/.codex/AGENTS.md              — merged CCG orchestration block')
   console.log('    ~/.codex/config.toml             — preserved; sponsor providers registered only')
   console.log('    ~/.codex/hooks.json + hooks/     — merged session-aware task Hook')
-  console.log('    ~/.codex/agents/ccg-*.toml       — leaf Agent definitions')
+  console.log('    ~/.codex/agents/ccg-*.toml       — research, implementation and review roles')
   console.log()
 
   const { confirm } = await inquirer.prompt([

@@ -204,20 +204,20 @@ const LEGACY_CONFIGS: WorkflowConfig[] = [
   cmd('frontend', 2, 'development', {
     name: '前端专项',
     nameEn: 'Frontend Tasks',
-    description: '前端专项任务（前端主模型主导，更快更精准）',
-    descriptionEn: 'Frontend tasks (frontend-primary-led, faster)',
+    description: '由当前前端主模型执行前端任务',
+    descriptionEn: 'Run frontend tasks with the configured frontend model',
   }),
   cmd('codex-exec', 2.5, 'development', {
-    name: 'Codex 执行计划',
-    nameEn: 'Codex Plan Executor',
-    description: '读取 /ccg:plan 计划文件，Codex 全权执行 + 多模型审核',
-    descriptionEn: 'Read plan file from /ccg:plan, Codex executes + multi-model review',
+    name: '按路由执行计划',
+    nameEn: 'Plan Executor',
+    description: '由当前后端主模型执行 /ccg:plan 生成的计划，并按要求审查',
+    descriptionEn: 'Run the /ccg:plan output with the configured backend model and review as requested',
   }),
   cmd('backend', 3, 'development', {
     name: '后端专项',
     nameEn: 'Backend Tasks',
-    description: '后端专项任务（Codex主导，更快更精准）',
-    descriptionEn: 'Backend tasks (Codex-led, faster)',
+    description: '由当前后端主模型执行后端任务',
+    descriptionEn: 'Run backend tasks with the configured backend model',
   }),
   cmd('feat', 4, 'development', {
     name: '智能功能开发',

@@ -1,24 +1,15 @@
 /**
  * Regression guard: a sub-agent told to use MCP must be given MCP.
  *
- * Since v3.6.0 the wrapper makes sub-agents skip MCP by default, because a
- * sub-agent that only edits files and runs commands spends ~25s connecting
- * servers it never calls. `/ccg:codex-exec` is the one command built on the
- * opposite premise — its whole point is that the sub-agent does the retrieval
- * so Claude spends no tokens on it — and its payload names ace-tool, context7
- * and grok-search explicitly.
- *
- * The two halves live in different files (a Go wrapper and a Markdown
- * template), so nothing but a test connects them: the default changed under a
- * template that still assumed the old one, and the failure is silent — the
- * sub-agent is simply asked to use tools it cannot see.
+ * The wrapper skips MCP by default. The codex-exec executor does its own
+ * retrieval, but its tools can differ from the Claude session's tools.
  */
 
 import { readFileSync } from 'node:fs'
 import { join } from 'pathe'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
-import { PACKAGE_ROOT } from '../installer-template'
+import { injectConfigVariables, PACKAGE_ROOT } from '../installer-template'
 
 /** Read command values without executing the template's JavaScript examples. */
 function wrapperCalls(template: string): string[] {
@@ -119,12 +110,49 @@ describe('sub-agents that are told to use MCP get MCP', () => {
     }
   })
 
-  it('the payload still asks the sub-agent for MCP retrieval', () => {
-    // If this stops being true the flag above is dead weight — and the reason
-    // for it, recorded in the template, would quietly stop applying.
-    const body = readFileSync(join(PACKAGE_ROOT, 'templates', CODEX_EXEC), 'utf-8')
-    expect(body).toMatch(/ace-tool MCP/)
-    expect(body).toMatch(/context7 MCP/)
+  it('lets the executor use its own MCP tools or search locally', () => {
+    const body = payloadLines(CODEX_EXEC).join('\n')
+    expect(body).toMatch(/MCP.*search|search.*MCP/i)
+    expect(body).toMatch(/\brg\b|\bgrep\b/)
+    expect(body).toMatch(/documentation|docs/i)
+    expect(body).not.toMatch(/ace-tool|context7|grok-search|mcp__|\{\{MCP_/i)
+  })
+
+  it.each(['planner', 'ui-ux-designer'])('keeps %s retrieval within its declared tools', (agent) => {
+    const source = readFileSync(join(PACKAGE_ROOT, 'templates/commands/agents', `${agent}.md`), 'utf-8')
+    const configured = injectConfigVariables(source, { mcpProvider: 'contextweaver' })
+    expect(configured).toContain('tools: Read, Write, mcp__contextweaver__codebase-retrieval')
+    expect(configured).toContain('"information_request":')
+    expect(configured).not.toContain('ace-tool')
+
+    for (const mcpProvider of ['skip', 'retired', 'constructor']) {
+      const rendered = injectConfigVariables(source.replace(/\r?\n/g, '\r\n'), { mcpProvider })
+      expect(rendered).toMatch(/^tools: Read, Write$/m)
+      expect(rendered).toContain('`Read`')
+      expect(rendered).not.toMatch(/ace-tool|mcp__|\{\{MCP_|\bGlob\b|\bGrep\b/)
+    }
+  })
+
+  it.each([
+    ['ace-tool', 'project_root_path', 'query'],
+    ['ace-tool-rs', 'project_root_path', 'query'],
+    ['contextweaver', 'repo_path', 'information_request'],
+    ['fast-context', 'project_path', 'query'],
+  ])('renders the path and query parameters for %s', (mcpProvider, root, query) => {
+    for (const name of [
+      'commands/agents/planner',
+      'commands/agents/ui-ux-designer',
+      'commands-legacy/plan',
+      'commands-legacy/execute',
+    ]) {
+      const template = readFileSync(join(PACKAGE_ROOT, 'templates', `${name}.md`), 'utf-8')
+      const rendered = injectConfigVariables(template, { mcpProvider })
+      const quote = name.startsWith('commands/agents/') ? '"' : ''
+      expect(rendered).toContain(`${quote}${root}${quote}:`)
+      expect(rendered).toContain(`${quote}${query}${quote}:`)
+      expect(rendered).not.toContain('{{MCP_')
+      expect(injectConfigVariables(template, { mcpProvider: 'skip' })).not.toMatch(/\{\{MCP_|mcp__/)
+    }
   })
 
   it('no other command template asks a sub-agent to call MCP', () => {

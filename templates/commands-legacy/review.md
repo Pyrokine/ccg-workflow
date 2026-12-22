@@ -9,7 +9,7 @@ GPT、Grok 两个 reviewer 并行交叉验证。无参数时自动审查当前 g
 ## 使用方法
 
 ```bash
-/review [代码或描述]
+/ccg:review [代码或描述]
 ```
 
 - **无参数**：自动审查 `git diff HEAD`
@@ -20,7 +20,7 @@ GPT、Grok 两个 reviewer 并行交叉验证。无参数时自动审查当前 g
 1. 通过 Bash 获取 `{{WORKDIR}}`，Unix 使用 `pwd`，Windows CMD 使用 `cd`
 2. 无参数时读取 `git diff HEAD`、`git status --short` 和完整变更文件
 3. 有参数时读取指定代码或描述关联的完整文件
-4. 调用 `{{MCP_SEARCH_TOOL}}` 获取必要上下文
+4. 用 `{{MCP_SEARCH_TOOL}}` 获取必要上下文，工具不可用时改用本地搜索
 
 ## GPT、Grok 双 profile 审查
 
@@ -59,7 +59,6 @@ Bash({
     "EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "GPT review"
 })
 ```
@@ -67,7 +66,7 @@ Bash({
 在同一条消息中追加 Grok 调用。使用 `TaskOutput` 等待两个结果。
 
 GPT 与 Grok 使用独立临时会话，因此禁止使用 `resume`、保存或复用 reviewer 的
-`SESSION_ID`。单个 reviewer 失败时最多重试两次，之后只报告该 reviewer 不可用。
+`SESSION_ID`；按实际错误判断恢复动作，回执缺失或超时保留未知并核对原调用，失败与不可用分别记录，其他来源继续完成
 
 ## 综合反馈
 

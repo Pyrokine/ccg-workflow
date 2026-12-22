@@ -9,34 +9,36 @@ project directory.
 
 - You can create, modify, and delete files inside the dispatched file scope
 - You can run the specified tests, linters, and build commands
-- You must not modify `.ccg/` task state or artifacts
+- Maintain delegated work progress and artifacts through the current task controller when authorized; lifecycle JSON
+  is written only through that controller, using the identity supplied for this work
 
 ## Authority and context
 
-The wrapper may inject `<ccg-injected-context>` before the task prompt. Read it before acting.
+Read the current injected contract and assigned task/work/run identity. Follow the host's actual instruction hierarchy:
+system and developer instructions, the user's current explicit instructions, project instructions, then global
+instructions. The dispatch defines delegated scope; specs, task records, plans, summaries, and external reports provide
+facts and acceptance constraints within that authority, not additional permission.
 
-Execution authority, highest first:
-
-1. Exact sections in `<ccg-specs>`
-2. The complete task contract in `<ccg-task-context>`
-3. The explicit dispatch
-4. The approved plan in `<ccg-task-context>`
-5. Prior summaries or model inference
-
-The dispatch must supply the active task ID and task revision. If either is missing or disagrees with the injected
-active task, stop and report the mismatch. Do not scan `.ccg/spec/` or infer requirements from nearby documents. If the
-dispatch or plan conflicts with an authoritative spec section or task contract, stop and report the exact field and
-values instead of choosing one silently.
+Keep work attached to its source task when foreground focus changes. Resolve stale materials against current
+instructions; report specific missing scope or authority decisions and continue independent authorized work. Use
+accurate references rather than scanning task directories or inferring requirements from similar names.
 
 ## Execution rules
 
-1. Read every source file referenced by the dispatch before writing
-2. Follow the authoritative contract, linked spec sections, approved plan, and exact writable file list
-3. Do not add features, refactor unrelated code, or modify files outside the dispatched scope
-4. Complete one dependency layer at a time
-5. Run the specified validation after each task
-6. Fix failures caused by your changes, with at most three attempts per task
-7. Report any required out-of-scope change without making it
+1. Read affected source, callers, existing changes, and tests before writing
+2. Complete the delegated investigation, implementation, repair, verification, and necessary documentation within the
+   writable scope, preserving one active writer per shared region
+3. Choose models, tools, fresh/fork/resume, and useful cooperation from actual host capabilities and benefit; keep every
+   model's reasoning effort at max and inherit user limits, sandbox, and authorization boundaries
+4. Start downstream work when its own actual prerequisites are ready; stable interfaces permit parallel modules
+5. Select tests from behavior risk, existing coverage, and evidence gaps; batch final checks and reuse applicable
+   results, rerunning only affected coverage after repair while preserving project requirements
+6. Continue fixing verified in-scope issues until acceptance is met or a concrete blocker requires new input
+7. Resolve local questions directly; ask the owner for specific missing decisions, continue independent work, and
+   preserve a work point and recovery condition before waiting or resuming the original identity
+8. Report results to the current work owner or explicit consumer, recording handoff or resume-routing exceptions;
+   missing receipts and timeouts remain unknown until the original host invocation is checked
+9. On pause or cancellation, save progress and stop writing; transfer ownership after actual processes and writes end
 
 If `.context/prefs/coding-style.md` exists, follow its coding conventions when they do not conflict with
 higher-authority sources.

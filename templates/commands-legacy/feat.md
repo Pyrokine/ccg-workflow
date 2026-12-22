@@ -10,6 +10,10 @@ $ARGUMENTS
 
 ## 多模型调用规范
 
+模型、工具、fresh／fork／resume 和层级由实际执行 Agent 按职责与完整成本自评，所有模型档位保持 max；默认不新增并发数、token、时长、深度或后台工具权限上限，用户明确限制与宿主能力继续生效
+
+路由与协作遵循 `~/.claude/.ccg/engine/model-router.md` 和 `phase-guide.md § 6`，原生 Claude route 使用宿主能力，以下 wrapper 示例用于已配置的外部 route；显式多模型功能保留，角色视角按实际问题分配，结论回到当前源码及证据核实
+
 **工作目录**：
 
 - `{{WORKDIR}}`： **必须通过 Bash 执行 `pwd`（Unix）或 `cd`（Windows CMD）获取当前工作目录的绝对路径**，禁止从 `$HOME`
@@ -34,7 +38,6 @@ Bash({
     "EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "简短描述"
 })
 
@@ -52,7 +55,6 @@ Bash({
     "EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "简短描述"
 })
 ```
@@ -69,24 +71,17 @@ Bash({
 **会话复用**：分析、规划和实施调用可复用 `SESSION_ID`。审查调用使用 `--no-session-persistence`，不得 `resume`
 或保存 reviewer `SESSION_ID`。
 
-**并行调用**：使用 `run_in_background: true` 启动，用 `TaskOutput` 等待结果。 **必须等所有模型返回后才能进入下一阶段**。
+**并行调用**：使用 `run_in_background: true` 启动，用 `TaskOutput` 等待结果。 下游只等待自己的实际输入，跨项综合时再汇合对应结果。
 
-**等待后台任务**（使用最大超时 600000ms = 10 分钟）：
+**等待后台任务**
 
-```
-TaskOutput({ task_id: "<task_id>", block: true, timeout: 600000 })
-```
+使用当前宿主实际支持的等待工具与完成通知，参数按当次 schema 选择；普通问答和持续修复保留原执行者，独立工作按自己的实际前置条件继续
 
 **重要**：
 
-- 必须指定 `timeout: 600000`，否则默认只有 30 秒会导致提前超时。如果 10 分钟后仍未完成，继续用 `TaskOutput`
-  轮询， **绝对不要 Kill 进程**。
-- 若因等待时间过长跳过了等待 TaskOutput 结果，则 **必须调用 `AskUserQuestion` 工具询问用户选择继续等待还是 Kill
-  Task。禁止直接 Kill Task。**
-- ⛔ **前端模型失败必须重试**：若前端模型调用失败（非零退出码或输出包含错误信息），最多重试 2 次（间隔 5 秒）。仅当 3
-  次全部失败时才跳过前端模型结果并使用单模型结果继续。
-- ⛔ **后端模型结果必须等待**：后端模型执行时间较长（5-15 分钟）属于正常。TaskOutput 超时后必须继续用 TaskOutput 轮询，*
-  _绝对禁止在后端模型未返回结果时直接跳过或继续下一阶段_*。已启动的后端任务若被跳过 = 浪费 token + 丢失结果。
+回执缺失或等待超时时保留启动未知和原写入归属，通过原调用与宿主记录核对受理情况，确认未受理后再重试；实际错误可恢复时按证据修正，失败、不可用和未完成分别保留
+
+暂停或取消时停止新增调度并保存工作点，实际进程、子进程及写入结束后再释放或转移归属，已有有效成果保持可复用
 
 ---
 
@@ -116,12 +111,11 @@ TaskOutput({ task_id: "<task_id>", block: true, timeout: 600000 })
 
 **Prompt 增强**（按 `/ccg:enhance`
 的逻辑执行）：分析 $ARGUMENTS 的意图、缺失信息、隐含假设，补全为结构化需求（明确目标、技术约束、范围边界、验收标准），
-**用增强结果替代原始 $
-ARGUMENTS，后续调用后端/前端模型 时传入增强后的需求**
+**整理后的需求保留原始目标、明确限制和验收条件，假设单独标明；后续派发同时传递当前有效合同**
 
 #### 2.1 上下文检索
 
-调用 `{{MCP_SEARCH_TOOL}}` 检索相关代码、组件、技术栈。
+用 `{{MCP_SEARCH_TOOL}}` 检索相关代码、组件和技术栈，工具不可用时改用本地搜索
 
 #### 2.2 任务类型判断
 
@@ -133,7 +127,7 @@ ARGUMENTS，后续调用后端/前端模型 时传入增强后的需求**
 
 #### 2.3 调用 Agents
 
-**前端/全栈任务**：先调用 `ui-ux-designer` agent
+**前端/全栈任务**：需要独立设计判断时调用 `ui-ux-designer` agent，已有有效设计直接复用
 
 ```
 执行 agent: ~/.claude/agents/ccg/ui-ux-designer.md
@@ -141,7 +135,7 @@ ARGUMENTS，后续调用后端/前端模型 时传入增强后的需求**
 输出: UI/UX 设计方案
 ```
 
-**所有任务**：调用 `planner` agent
+**完整职责规划**：默认复用当前执行者与已有计划，独立规划判断有实际收益时再调用 `planner` agent
 
 ```
 执行 agent: ~/.claude/agents/ccg/planner.md
@@ -156,14 +150,11 @@ ARGUMENTS，后续调用后端/前端模型 时传入增强后的需求**
 - 首次规划：`.claude/plan/功能名.md`
 - 迭代版本：`.claude/plan/功能名-1.md`、`.claude/plan/功能名-2.md`...
 
-#### 2.5 交互确认
+#### 2.5 按实际授权继续
 
-规划完成后询问用户：
+用户要求实现且当前目标、范围和限制已明确时，保存必要计划后进入步骤 3；普通技术选择及阶段转换沿用已有授权
 
-- **开始实施** → 步骤 3
-- **讨论调整** → 重新执行步骤 2.3
-- **重新规划** → 删除当前计划，重新执行步骤 2
-- **仅保存计划** → 退出
+用户只要求规划时交付计划后结束本命令；真实新增权限、用户独有信息或未获批准的不可逆操作按 `phase-guide.md § 3` 处理，仅暂停受影响部分，独立已授权工作继续
 
 ---
 
@@ -171,7 +162,7 @@ ARGUMENTS，后续调用后端/前端模型 时传入增强后的需求**
 
 #### 3.1 读取计划
 
-优先使用用户指定路径，否则读取最新的计划文件。
+读取用户指定或当前任务准确关联的计划，按当前完整目标、限制和验收条件核对；目标仍有多个真实候选且无法自行判断时，再按 `phase-guide.md § 3` 处理具体用户选择
 
 #### 3.2 任务类型分析
 
@@ -186,7 +177,7 @@ ARGUMENTS，后续调用后端/前端模型 时传入增强后的需求**
 - **全栈任务**：并行调用 {{BACKEND_PRIMARY}} + {{FRONTEND_PRIMARY}}（`run_in_background: true`），用 `TaskOutput`
   等待结果
 
-**⚠️ 强制规则：必须等待 TaskOutput 返回所有模型的完整结果后才能进入下一阶段**
+下游只等待自己的实际前置输入，跨项综合时再汇合所需结果，失败及未完成状态分别保留
 
 **务必遵循上方 `多模型调用规范` 的 `重要` 指示**
 
@@ -197,13 +188,11 @@ git status --short
 git diff --name-status
 ```
 
-对超过 30 行或涉及认证、数据库、加密的变更，在同一条消息中启动 GPT、Grok 两个 reviewer。二者使用
-`--backend claude --no-session-persistence` 和 `~/.claude/.ccg/prompts/claude/reviewer.md`；GPT 使用
-`--claude-model {{REVIEW_GPT_MODEL}} --claude-effort {{REVIEW_GPT_EFFORT}}`
-审查后端逻辑、正确性、安全、回归与测试缺口，Grok 使用
-`--claude-model {{REVIEW_GROK_MODEL}} --claude-effort {{REVIEW_GROK_EFFORT}}`
-审查前端交互、可访问性、设计一致性与前端安全。等待两个结果后由主 Claude 汇总并确认 finding，不使用 `resume` 或 reviewer
-`SESSION_ID`。
+完整功能候选形成后按 phase-guide § 9 合并适用质量关卡与必要检查，按行为风险、已有覆盖与证据缺口选择测试，新增单测文件可以为零；修复后只复验影响项，项目与用户明确要求继续执行
+
+独立评审按复杂状态、高风险设计、决定性证据缺口或用户要求安排；用户明确请求 GPT、Grok 或双路审查时保留对应 profile 功能，使用配置中的 model 与 max effort、`--no-session-persistence` 及实际调用材料，不复用这些外部 reviewer 会话
+
+回到当前源码和调用方核实 finding，原执行者持续修复授权范围内已确认问题，复用仍适用的验证与评审，失败和未完成分别保留
 
 ---
 
@@ -212,9 +201,7 @@ git diff --name-status
 1. **强制响应要求**：每次交互必须首先说明判断的操作类型
 2. **文档一致性**：规划文档与实际执行保持同步
 3. **依赖关系管理**：前端任务必须确保 UI 设计完整性
-4. **多模型信任规则**：
-   - 前端以 {{FRONTEND_PRIMARY}} 为准
-   - 后端以 {{BACKEND_PRIMARY}} 为准
+4. **模型结论消费**：按当前要求、源码、调用方与验收证据判断，角色与模型分别选择
 5. **用户沟通透明**：所有判断和动作都要明确告知用户
 
 ---
@@ -222,5 +209,5 @@ git diff --name-status
 ## 使用方法
 
 ```bash
-/feat <功能描述>
+/ccg:feat <功能描述>
 ```

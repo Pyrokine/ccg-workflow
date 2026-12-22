@@ -51,11 +51,11 @@ export const PACKAGE_ROOT = findPackageRoot(__dirname)
 // MCP provider registry — adding a new provider = 1 line
 // ═══════════════════════════════════════════════════════
 
-const MCP_PROVIDERS: Record<string, { tool: string; param: string }> = {
-  'ace-tool': { tool: 'mcp__ace-tool__search_context', param: 'query' },
-  'ace-tool-rs': { tool: 'mcp__ace-tool__search_context', param: 'query' },
-  contextweaver: { tool: 'mcp__contextweaver__codebase-retrieval', param: 'information_request' },
-  'fast-context': { tool: 'mcp__fast-context__fast_context_search', param: 'query' },
+const MCP_PROVIDERS: Record<string, { tool: string; param: string; root: string }> = {
+  'ace-tool': { tool: 'mcp__ace-tool__search_context', param: 'query', root: 'project_root_path' },
+  'ace-tool-rs': { tool: 'mcp__ace-tool__search_context', param: 'query', root: 'project_root_path' },
+  contextweaver: { tool: 'mcp__contextweaver__codebase-retrieval', param: 'information_request', root: 'repo_path' },
+  'fast-context': { tool: 'mcp__fast-context__fast_context_search', param: 'query', root: 'project_path' },
 }
 
 const DEFAULT_REVIEW_PROFILES: readonly ReviewProfile[] = createDefaultRouting().review.profiles
@@ -268,20 +268,23 @@ function injectPureClaudeDirective(content: string): string {
 }
 
 function injectMcpProvider(content: string, mcpProvider: string): string {
-  if (mcpProvider === 'skip') {
-    // MCP skipped: replacement uses several steps outside the registry
+  if (!Object.hasOwn(MCP_PROVIDERS, mcpProvider)) {
+    // The planner and designer only have Read and Write without the search tool.
+    const fallback = /^tools:.*\{\{MCP_SEARCH_TOOL}}/m.test(content)
+      ? '> MCP 未配置，使用 `Read` 查看调用方提供的相关文件'
+      : '> MCP 未配置。使用 `Glob` 定位文件 + `Grep` 搜索关键符号 + `Read` 读取文件内容。'
     return content
-      .replace(/,\s*\{\{MCP_SEARCH_TOOL}}/g, '')
-      .replace(
-        /```\n\{\{MCP_SEARCH_TOOL}}[\s\S]*?\n```/g,
-        '> MCP 未配置。使用 `Glob` 定位文件 + `Grep` 搜索关键符号 + `Read` 读取文件内容。'
-      )
+      .replace(/^(?<tools>tools:.*),[ \t]*\{\{MCP_SEARCH_TOOL}}/gm, '$1')
+      .replace(/```\r?\n\{\{MCP_SEARCH_TOOL}}[\s\S]*?\r?\n```/g, fallback)
       .replace(/`\{\{MCP_SEARCH_TOOL}}`/g, '`Glob + Grep`（MCP 未配置）')
       .replace(/\{\{MCP_SEARCH_TOOL}}/g, 'Glob + Grep')
-      .replace(/\{\{MCP_SEARCH_PARAM}}/g, '')
+      .replace(/\{\{MCP_SEARCH_(?:PARAM|ROOT)}}/g, '')
   }
-  const provider = MCP_PROVIDERS[mcpProvider] ?? MCP_PROVIDERS['ace-tool']
-  return content.replace(/\{\{MCP_SEARCH_TOOL}}/g, provider.tool).replace(/\{\{MCP_SEARCH_PARAM}}/g, provider.param)
+  const provider = MCP_PROVIDERS[mcpProvider]
+  return content
+    .replace(/\{\{MCP_SEARCH_TOOL}}/g, provider.tool)
+    .replace(/\{\{MCP_SEARCH_PARAM}}/g, provider.param)
+    .replace(/\{\{MCP_SEARCH_ROOT}}/g, provider.root)
 }
 
 export function injectConfigVariables(content: string, config: TemplateConfig): string {

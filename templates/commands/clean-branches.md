@@ -9,13 +9,13 @@ description: '清理 Git 分支：安全清理已合并或过期分支，默认 
 ## 使用方法
 
 ```bash
-/clean-branches [options]
+/ccg:clean-branches [options]
 ```
 
 ## 选项
 
 | 选项              | 说明                         |
-|-------------------|------------------------------|
+| ----------------- | ---------------------------- |
 | `--base <branch>` | 基准分支（默认 main/master） |
 | `--stale <days>`  | 清理超过 N 天未更新的分支    |
 | `--remote`        | 同时清理远程分支             |
@@ -102,13 +102,13 @@ git config --get-all branch.cleanup.protected
 
 ```bash
 # 预览将清理的分支
-/clean-branches --dry-run
+/ccg:clean-branches --dry-run
 
 # 清理已合并且超过 90 天未动的分支
-/clean-branches --stale 90
+/ccg:clean-branches --stale 90
 
 # 清理已合并到 release/v2.1 的分支
-/clean-branches --base release/v2.1 --remote --yes
+/ccg:clean-branches --base release/v2.1 --remote --yes
 ```
 
 ## 最佳实践

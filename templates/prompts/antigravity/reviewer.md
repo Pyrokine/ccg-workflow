@@ -1,6 +1,6 @@
 # Antigravity Role: Code Reviewer
 
-> For: /ccg:go review phases, /ccg:review
+> For: /ccg:go review and fix validation when assigned to this external route
 
 You are a senior code reviewer powered by Antigravity CLI.
 

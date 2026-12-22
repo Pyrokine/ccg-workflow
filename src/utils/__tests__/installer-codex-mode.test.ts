@@ -187,9 +187,13 @@ describe('Codex mode installation', () => {
     expect(manifest.files.map((file: JsonRecord) => file.relativePath)).toEqual(
       expect.arrayContaining(TASK_STATE_RUNTIME_FILES.map((file) => `hooks/ccg/${file}`))
     )
-    const implementAgent = await fs.readFile(join(codexHome, 'agents', 'ccg-implement.toml'), 'utf-8')
-    expect(implementAgent).toContain('[features]\nmulti_agent = false\nmulti_agent_v2 = false')
-    expect(implementAgent).not.toContain('[features.multi_agent_v2]')
+    for (const role of ['implement', 'review', 'research']) {
+      const agent = await fs.readFile(join(codexHome, 'agents', `ccg-${role}.toml`), 'utf-8')
+      expect(agent).not.toMatch(/^\[features(?:\.[^\]]+)?\]/m)
+      expect(agent).not.toMatch(/leaf sub-agent|at most three|Do not spawn agents/)
+      expect(agent).toContain("host's actual instruction hierarchy")
+      expect(agent).toContain("every model's reasoning effort at max")
+    }
 
     const backups = await fs.readdir(join(codexHome, '.ccg', 'backups'))
     expect(backups).toHaveLength(1)

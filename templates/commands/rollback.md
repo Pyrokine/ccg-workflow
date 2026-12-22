@@ -9,13 +9,13 @@ description: '交互式 Git 回滚：安全回滚分支到历史版本，支持 
 ## 使用方法
 
 ```bash
-/rollback [options]
+/ccg:rollback [options]
 ```
 
 ## 选项
 
 | 选项                   | 说明                          |
-|------------------------|-------------------------------|
+| ---------------------- | ----------------------------- |
 | `--branch <branch>`    | 要回滚的分支                  |
 | `--target <rev>`       | 目标版本（commit/tag/reflog） |
 | `--mode reset\|revert` | 回滚模式                      |
@@ -56,7 +56,7 @@ git fetch --all --prune
 `[模式：决策]`
 
 | 模式     | 说明                   | 推送方式             |
-|----------|------------------------|----------------------|
+| -------- | ---------------------- | -------------------- |
 | `reset`  | 硬回滚，改变历史       | `--force-with-lease` |
 | `revert` | 生成反向提交，保留历史 | 普通 push            |
 
@@ -99,16 +99,16 @@ git revert --no-edit <target>..HEAD
 
 ```bash
 # 全交互模式（dry-run）
-/rollback
+/ccg:rollback
 
 # 指定分支
-/rollback --branch dev
+/ccg:rollback --branch dev
 
 # 完整指定，一键执行
-/rollback --branch main --target v1.2.0 --mode reset --yes
+/ccg:rollback --branch main --target v1.2.0 --mode reset --yes
 
 # 生成反向提交
-/rollback --branch release/v2.1 --target v2.0.5 --mode revert
+/ccg:rollback --branch release/v2.1 --target v2.0.5 --mode revert
 ```
 
 ## 注意事项

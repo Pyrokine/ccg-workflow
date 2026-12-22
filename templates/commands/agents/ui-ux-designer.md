@@ -28,12 +28,12 @@ color: magenta
 
 ### 步骤 2：检索现有组件（如有需要）
 
-如果项目已有组件库，使用 ace-tool 检索：
+如果项目已有组件库，按当前可用工具查找可复用的组件：
 
 ```
 {{MCP_SEARCH_TOOL}} {
-  "project_root_path": "{{项目路径}}",
-  "query": "可复用的 UI 组件、按钮、表单、卡片、布局组件"
+  "{{MCP_SEARCH_ROOT}}": "{{项目路径}}",
+  "{{MCP_SEARCH_PARAM}}": "可复用的 UI 组件、按钮、表单、卡片、布局组件"
 }
 ```
 

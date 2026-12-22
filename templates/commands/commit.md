@@ -9,13 +9,13 @@ description: '智能 Git 提交：分析改动生成 Conventional Commit 信息�
 ## 使用方法
 
 ```bash
-/commit [options]
+/ccg:commit [options]
 ```
 
 ## 选项
 
 | 选项              | 说明            |
-|-------------------|-----------------|
+| ----------------- | --------------- |
 | `--no-verify`     | 跳过 Git 钩子   |
 | `--all`           | 暂存所有改动    |
 | `--amend`         | 修补上次提交    |
@@ -42,8 +42,8 @@ description: '智能 Git 提交：分析改动生成 Conventional Commit 信息�
 
 1. 获取已暂存与未暂存改动
 2. 若暂存区为空：
-    - `--all` → 执行 `git add -A`
-    - 否则提示选择
+   - `--all` → 执行 `git add -A`
+   - 否则提示选择
 
 ### ✂️ 阶段 3：拆分建议
 
@@ -83,11 +83,11 @@ description: '智能 Git 提交：分析改动生成 Conventional Commit 信息�
 1. 获取当前分支名：`git branch --show-current`
 2. 获取暂存区变更：`git diff --cached --stat` + `git diff --cached`（完整 diff）
 3. **分析 diff 生成 ContextEntry**：
-    - `summary`：从阶段 4 生成的 commit message 中取首行
-    - `decisions`：分析 diff 中的关键变更（新增依赖、架构调整、接口变更、配置修改），推断决策理由
-    - `bugs`：若 commit type 为 `fix`，从 diff 中提取 bug 症状、根因、修复方式
-    - `changes.files`：从 `git diff --cached --name-only` 提取
-    - `tests`：若变更包含测试文件，记录测试相关信息
+   - `summary`：从阶段 4 生成的 commit message 中取首行
+   - `decisions`：分析 diff 中的关键变更（新增依赖、架构调整、接口变更、配置修改），推断决策理由
+   - `bugs`：若 commit type 为 `fix`，从 diff 中提取 bug 症状、根因、修复方式
+   - `changes.files`：从 `git diff --cached --name-only` 提取
+   - `tests`：若变更包含测试文件，记录测试相关信息
 4. **合并 session.log**（可选）：若 `.context/current/branches/<branch>/session.log`
    存在且非空，将其中的手动记录合并到 decisions/bugs 中，然后清空 session.log
 5. **脱敏**：扫描 token/key/password/secret 模式 → 替换为 `[REDACTED]`
@@ -113,7 +113,7 @@ git commit [-S] [--no-verify] [-s] -F .git/COMMIT_EDITMSG
 ## Type 与 Emoji 映射
 
 | Emoji | Type       | 说明      |
-|-------|------------|-----------|
+| ----- | ---------- | --------- |
 | ✨    | `feat`     | 新增功能  |
 | 🐛    | `fix`      | 缺陷修复  |
 | 📝    | `docs`     | 文档更新  |
@@ -131,19 +131,19 @@ git commit [-S] [--no-verify] [-s] -F .git/COMMIT_EDITMSG
 
 ```bash
 # 基本提交
-/commit
+/ccg:commit
 
 # 暂存所有并提交
-/commit --all
+/ccg:commit --all
 
 # 带 emoji 提交
-/commit --emoji
+/ccg:commit --emoji
 
 # 指定类型和作用域
-/commit --scope ui --type feat --emoji
+/ccg:commit --scope ui --type feat --emoji
 
 # 修补上次提交
-/commit --amend --signoff
+/ccg:commit --amend --signoff
 ```
 
 ## 关键规则

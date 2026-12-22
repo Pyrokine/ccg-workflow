@@ -87,8 +87,8 @@ describe('installWorkflows E2E — additional backend prompts', () => {
     }
 
     const builder = readFileSync(join(tmpDir, '.ccg', 'prompts', 'opencode', 'builder.md'), 'utf-8')
-    expect(builder).toContain('Exact sections in `<ccg-specs>`')
-    expect(builder).toContain('The dispatch must supply the active task ID and task revision')
+    expect(builder).toContain("host's actual instruction hierarchy")
+    expect(builder).toContain('assigned task/work/run identity')
     expect(builder).not.toContain('If the project has `.ccg/spec/`')
   })
 })

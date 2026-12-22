@@ -6,16 +6,17 @@ description: 'Agent Teams 规划 - Lead 调用后端/前端模型 并行分析�
 
 **Core Philosophy**
 
-- 产出的计划必须让 Builder teammates 能无决策机械执行。
+- 计划明确目标、行为、真实依赖与验收标准，普通技术判断由执行者在授权内处理
 - 每个子任务的文件范围必须隔离，确保并行不冲突。
-- 多模型协作是强制的：{{BACKEND_PRIMARY}}（后端权威）+ {{FRONTEND_PRIMARY}}（前端权威）。
+- 本命令保留配置中的双路分析，模型与视角分别选择，所有模型档位保持 max，意见按当前源码及证据核实
 
 **Guardrails**
 
-- 多模型分析是 **mandatory**：必须同时调用 {{BACKEND_PRIMARY}} 和 {{FRONTEND_PRIMARY}}。
+- 本命令保留配置中的双路分析，独立就绪分析同时启动；原生 route 使用宿主能力，外部 route 使用 wrapper，参数以真实 schema 为准
+- 实际执行者自评工具、模型、fresh／fork／resume 与层级，默认不新增并发、token、时长、深度或后台工具权限上限，用户明确限制与宿主实际能力继续生效
 - 不写产品代码，只做分析和规划。
 - 计划文件必须包含 外部模型的实际分析摘要。
-- 使用 `AskUserQuestion` 解决任何歧义。
+- 局部技术问题查源码与文档，缺失信息影响结果或授权时再请求用户具体决定
 
 **Steps**
 
@@ -49,7 +50,6 @@ description: 'Agent Teams 规划 - Lead 调用后端/前端模型 并行分析�
        "EOF",
      ].join('\n'),
      run_in_background: true,
-     timeout: 3600000,
      description: "{{BACKEND_PRIMARY}} 后端分析"
    })
    ```
@@ -74,7 +74,6 @@ description: 'Agent Teams 规划 - Lead 调用后端/前端模型 并行分析�
        "EOF",
      ].join('\n'),
      run_in_background: true,
-     timeout: 3600000,
      description: "{{FRONTEND_PRIMARY}} 前端分析"
    })
    ```
@@ -86,20 +85,16 @@ description: 'Agent Teams 规划 - Lead 调用后端/前端模型 并行分析�
    TaskOutput({ task_id: "<frontend_task_id>", block: true, timeout: 600000 })
    ```
 
-   - 必须指定 `timeout: 600000`，否则默认 30 秒会提前超时。
-   - 若 10 分钟后仍未完成，继续轮询， **绝对不要 Kill 进程**。
-   - ⛔ **前端模型失败必须重试**：若前端模型调用失败（非零退出码或输出包含错误信息），最多重试 2 次（间隔 5 秒）。仅当 3
-     次全部失败时才跳过前端模型结果并使用单模型结果继续。
-   - ⛔ **后端模型结果必须等待**：后端模型执行时间较长（5-15 分钟）属于正常。TaskOutput 超时后必须继续轮询，*
-     _绝对禁止在后端模型未返回结果时直接跳过_*。
+   - 按当前宿主真实 schema 使用等待工具与完成通知，回执缺失或超时保留启动未知与认领，核对原调用后再决定恢复
+   - 读取实际错误，修正可恢复原因，失败与不可用分别保留；独立就绪工作继续推进，跨项综合时再汇合所需结果
 
 3. **综合分析 + 任务拆分**
-   - 后端方案以 {{BACKEND_PRIMARY}} 为准，前端方案以 {{FRONTEND_PRIMARY}} 为准。
+   - 双方方案按当前用户要求、源码与证据判断，沿真实宿主及用户配置选择工具、模型、fresh／fork／resume 和层级
    - 拆分为独立子任务，每个子任务：
      - 文件范围不重叠（ **强制**）
      - 如果无法避免重叠 → 设为依赖关系
      - 有具体实施步骤和验收标准
-   - 按依赖关系分 Layer：同 Layer 可并行，跨 Layer 串行。
+   - 依赖图记录实际前置输入，下游只等待自己的依赖就绪；稳定接口下不同模块可并行，import 关系用于追踪影响
 
 4. **写入计划文件**
    - 路径：`.claude/team-plan/<任务名>.md`（英文短横线命名）
@@ -150,20 +145,18 @@ description: 'Agent Teams 规划 - Lead 调用后端/前端模型 并行分析�
    - Layer 2 (依赖 Layer 1): Task 3
    ```
 
-5. **用户确认**
-   - 展示计划摘要（子任务数、并行分组、Builder 数量）。
-   - 用 `AskUserQuestion` 请求确认。
-   - 确认后提示：`计划已就绪，运行 /ccg:team-exec 开始并行实施`
+5. **计划交付与授权**
+   - 交付当前计划与真实依赖，审批遵循 phase-guide § 3，复用相同方案批准，普通技术选择由执行者处理
+   - 需要新选择或权限时提供具体选项及推荐；本命令交付规划后结束，实施沿 `/ccg:team-exec` 的实际授权继续
 
 6. **上下文检查点**
-   - 报告当前上下文使用量。
-   - 如果接近 80K：建议 `/clear` 后运行 `/ccg:team-exec`。
+   - 保存当前合同、决定、下一动作和准确材料索引，原身份及有效证据供后续恢复复用
 
 **Exit Criteria**
 
 - [ ] {{BACKEND_PRIMARY}} + {{FRONTEND_PRIMARY}} 分析完成
 - [ ] 子任务文件范围无冲突
 - [ ] 计划文件已写入 `.claude/team-plan/`
-- [ ] 用户已确认计划
+- [ ] 需要用户决定的方案或授权已处理，已有批准保持有效
 
 <!-- CCG:TEAM:PLAN:END -->

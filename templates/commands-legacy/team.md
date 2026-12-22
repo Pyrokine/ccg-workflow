@@ -4,499 +4,108 @@ description: 'Agent Teams 8 阶段企业级工作流 - 7 角色全流程统一�
 
 <!-- CCG:TEAM:UNIFIED:START -->
 
-⛔⛔⛔ **CRITICAL HARD RULE — AGENT TEAMS ONLY** ⛔⛔⛔
+# Team — 完整团队开发
 
-**禁止使用普通 Agent 子代理。本命令的所有角色必须通过 Agent Teams 创建：**
+$ARGUMENTS
 
-1. **第一步永远是 TeamCreate** — 创建一个 team，获得 team_name
-2. **所有角色通过 Agent (team_name=..., name=...) spawn** — 这样它们才是真正的 teammates
-3. **通过 TaskCreate/TaskUpdate 分配任务** — 共享任务板
-4. **通过 SendMessage 通信** — teammates 之间直接通信
-5. **禁止使用不带 team_name 的 Agent () 调用** — 那是普通子代理，不是 Agent Teams
+## 执行合同
 
-**正确示范（必须这样做）**:
+本命令保留 Agent Teams 的共享任务板、成员通信、八阶段职责与 GPT、Grok 双路审查功能；使用当前宿主实际提供的 TeamCreate、Agent、任务和 SendMessage schema，参数以当次工具定义为准
 
-```
-TeamCreate({ team_name: "todo-crud-team", description: "..." })
+先解析当前任务与授权，核对工作目录和已有进度，再复用可用团队或创建团队；宿主缺少团队能力时报告具体缺口，保持已有结果与任务状态，不将普通子代理冒充 teammates
 
-TaskCreate({ subject: "架构蓝图设计", description: "..." })
+Lead 负责目标、授权、共享接口、跨职责依赖及总体验收，也可直接完成尚未委派的工作；每个文件或共享可变状态区域同时只有一个写入者
 
-Agent({ team_name: "todo-crud-team", name: "architect", prompt: "...", model: "sonnet" })
+实际执行 Agent 自评模型、工具、fresh／fork／resume 与协作层级，所有模型档位保持 max；默认不新增并发数、token、执行时长、深度或后台工具权限上限，用户明确设置的限制及宿主能力继续生效
 
-TaskUpdate({ taskId: "1", owner: "architect" })
-```
+后台执行者可以持续负责调查、实现、排错、验证和文档；阶段名称不要求新建身份，优先复用原执行者及有效结果，普通技术问题内部处理
 
-**错误示范（绝对禁止）**:
+持久任务、派发登记、定向工作进度、回执、停止确认与成果采用遵循 `~/.claude/.ccg/engine/phase-guide.md`，协作细则遵循 `~/.claude/skills/ccg/orchestration/multi-agent/SKILL.md`；用户当前指令沿宿主真实优先级生效，计划与外部报告作为事实及验收材料
 
-```
-❌ Agent({ prompt: "...", subagent_type: "Plan" })          ← 这是普通子代理！
-❌ Agent({ description: "...", prompt: "..." })              ← 没有 team_name！
-❌ Agent({ name: "architect", prompt: "..." })               ← 没有 team_name！
-```
+## 角色与实际能力
 
-违反此规则 = 整个工作流无效，必须重来。
+| 职责              | 执行能力                               | 结果                                               |
+| ----------------- | -------------------------------------- | -------------------------------------------------- |
+| Lead              | 当前主会话及宿主协调工具               | 当前合同、共享进度与完整交付                       |
+| Architect         | 按授权只读调查、设计与分析             | 蓝图、依赖与写入归属建议，由有写入权限的负责人保存 |
+| Dev               | 分配范围内写入与验证，具备所需通信能力 | 完整功能及必要证据                                 |
+| QA                | 负责的测试文件与项目检查命令           | 必要覆盖、全量验收结果及缺口                       |
+| Reviewer          | 只读整合与源码核实                     | 保留来源的 finding 和分级                          |
+| 配置中的分析模型  | 按实际问题选择原生或外部 route         | 可复用的技术分析                                   |
+| GPT、Grok profile | 独立临时审查会话                       | 双路审查结果与真实可用状态                         |
 
-⛔⛔⛔ **END HARD RULE** ⛔⛔⛔
+## Phase 0: PRE-FLIGHT
 
----
+1. 取得实际 WORKDIR，解析 $ARGUMENTS、当前任务、已有合同和授权，复用可用任务及原执行者
+2. 核对宿主真实团队能力，使用实际 schema 复用或创建团队和共享任务板；团队标识只使用真实返回值
+3. 需要新目标、扩大授权或未获批准的不可逆操作时，请求具体用户决定；YOLO 下已授权普通阶段连续执行，复用相同方案批准
 
-**Core Philosophy**
+## Phase 1: REQUIREMENT
 
-- 单命令完成从需求到交付的完整流程，对标大厂工程团队编制。
-- Lead（你自己）是技术总监/PM，只做编排和决策，绝不写产品代码。
-- 所有专业角色（Architect、Dev、QA、Reviewer）均为 **Agent Teams 真实 teammates**。
-- 必须通过 TeamCreate 创建 team，再通过 Agent (team_name=...) spawn teammates。
-- 通过 SendMessage 通信，通过 TaskList/TaskCreate/TaskUpdate 协调。
-- 后端/前端模型 多模型分析只在 Architecture 和 Review 阶段作为"外援参考"注入。
+1. 从当前用户要求与代码取得目标、范围、约束和验收标准，缺失信息会改变结果或授权时再询问
+2. 保存 mini-PRD 到 `.claude/team-plan/<任务名>-prd.md`，当前合同通过控制器维护，已有材料用准确引用复用
+3. 信息足够且已获授权时继续架构阶段，普通阶段转换保持 Gate 为 null
 
-**角色编制（7 角色）**
+## Phase 2: ARCHITECTURE
 
-| 角色                    | 身份                         | spawn 方式                             | 模型                 | 职责                              |
-| ----------------------- | ---------------------------- | -------------------------------------- | -------------------- | --------------------------------- |
-| 🏛 Lead                  | 你自己（主对话）             | N/A（不需要 spawn）                    | Opus                 | 编排、用户沟通、审查材料准备      |
-| 🏗 Architect             | Agent Teams teammate         | `Agent(team_name=T, name="architect")` | Opus                 | 代码库扫描、架构蓝图、文件分配    |
-| 📜 Dev × N              | Agent Teams teammates        | `Agent(team_name=T, name="dev-1")`     | Sonnet               | 并行编码，文件隔离                |
-| 🧪 QA                   | Agent Teams teammate         | `Agent(team_name=T, name="qa")`        | Sonnet               | 写测试、跑测试、lint、typecheck   |
-| 🔬 Reviewer             | Agent Teams teammate         | `Agent(team_name=T, name="reviewer")`  | Sonnet               | 整合 GPT、Grok 报告并确认 finding |
-| 🔥 {{BACKEND_PRIMARY}}  | 外部模型（非 teammate）      | Bash + codeagent-wrapper               | {{BACKEND_PRIMARY}}  | 后端分析（Phase 2）               |
-| 🔮 {{FRONTEND_PRIMARY}} | 外部模型（非 teammate）      | Bash + codeagent-wrapper               | {{FRONTEND_PRIMARY}} | 前端分析（Phase 2）               |
-| 🔍 GPT / Grok           | 外部 reviewer（非 teammate） | Bash + codeagent-wrapper               | Claude Code provider | 后端与前端双视角审查（Phase 6）   |
+1. 核对已有实现、调用方及可复用分析，按真实问题安排配置中的分析视角；实际涉及 UI、布局、交互或设计时安排相应视角
+2. 原生 Claude route 使用宿主能力，已配置的外部 route 按 `model-router.md` 使用 wrapper；独立就绪调查并行，有效结果直接复用
+3. Architect 负责当前完整设计职责，形成行为、接口、数据影响和文件归属建议，返回可核实证据；只读身份由有写入权限的负责人保存结果
+4. 保存 `.claude/team-plan/<任务名>-blueprint.md`，列出真实依赖、稳定接口、共享写入区域和验收方法，保持 Architect 身份供后续咨询
 
-**8 阶段流水线**
+## Phase 3: PLANNING
 
-```
-Phase 0: PRE-FLIGHT    → 环境检测
-Phase 1: REQUIREMENT   → Lead 需求增强 → mini-PRD
-Phase 2: ARCHITECTURE  → {{BACKEND_PRIMARY}}∥{{FRONTEND_PRIMARY}} 分析 + Architect teammate 出蓝图
-Phase 3: PLANNING      → Lead 拆任务 → 零决策并行计划
-Phase 4: DEVELOPMENT   → Dev×N teammates 并行编码
-Phase 5: TESTING       → QA teammate 写测试+跑测试
-Phase 6: REVIEW        → GPT∥Grok 外部审查 + Reviewer teammate 汇总确认
-Phase 7: FIX           → Dev teammate(s) 修复 Critical（最多 2 轮）
-Phase 8: INTEGRATION   → Lead 全量验证 + 报告 + 清理
-```
+1. 按完整职责组织实施工作，每项包含目标、当前合同、必要输入、已有事实、写入归属、真实前置条件、完成标准、停止条件及回报对象
+2. 确认每个文件或共享状态区域的唯一写入者，稳定接口下的不同模块可以并行，import 关系用于追踪影响
+3. 保存 `.claude/team-plan/<任务名>-plan.md`；依赖图描述实际前置输入，下游无需等待无关上游
+4. 规划与审批遵循 phase-guide § 3，复用相同方案批准；已授权目标和方案保持时自主继续，需要用户新决定时等待受影响部分
 
-**Guardrails**
+## Phase 4: DEVELOPMENT
 
-- **Agent Teams 必须启用**：需要 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`。
-- Lead 绝不直接修改产品代码。
-- 每个 Dev 只能修改分配给它的文件。
-- QA 只写测试文件，不改产品代码。
-- Reviewer 只整合 GPT、Grok 报告，不做独立审查。
-- Architect 只读不写。
-- Phase 7 最多 2 轮修复循环。
+1. 用共享任务板登记完整职责，使用控制器 `register-work` 登记来源任务、写入归属与调用意图，再按宿主真实 schema 派发 teammates
+2. 同时启动独立就绪工作，下游在自己的前置条件满足后启动；完成通知按工作与运行去重，失败和取消只沿实际依赖传播
+3. Dev 持续负责调查、实现、修复、验证及必要文档，局部问题自行查询；需要负责人决定时发送具体问题与证据，继续独立部分
+4. 执行者通过控制器维护自己工作的进度和产物，Lead 维护共享总摘要，前台任务切换保持原后台归属
+5. 同职责续作优先恢复原身份，回执缺失或超时保留未知及认领，核对原调用后再安排重试，保持原 Dev 供修复与验证续作
 
-**Steps**
+## Phase 5: TESTING
 
----
+1. QA 核对实际变更、调用链、验收要求、已有覆盖与有效验证结果
+2. 按行为风险和证据缺口选择必要测试，新增单测文件可以为零，保留项目与本命令要求的完整测试、lint 和 typecheck
+3. 完整功能候选形成后集中执行适用质量关卡与相关检查，独立检查并行；记录实际命令、输入基准、工具、配置、结果与缺口
+4. 测试失败交原负责人处理，独立审查继续；同条件有效证据留给最终集成复用，修复后只复验影响项
 
-### Phase 0: PRE-FLIGHT + 创建 Team
+## Phase 6: REVIEW
 
-1. **获取工作目录**
-   - 通过 Bash 执行 `pwd` 获取当前工作目录的绝对路径，保存为 WORKDIR。
+1. 准备完整相关 diff、源文件、蓝图、验收约束和 QA 证据，按实际输入核对可复用审查
+2. 本命令保留 GPT、Grok 双路审查，独立请求在同一条消息中启动，使用 `~/.claude/.ccg/prompts/claude/reviewer.md`
 
-2. **解析 $ARGUMENTS**
-   - 如果参数为空，用 AskUserQuestion 请求任务描述。
-   - 从任务描述中提取一个英文短横线命名的任务名（如 `todo-crud`），用于文件命名和 team 命名。
+| reviewer | wrapper 参数                                                                                                            | 重点                                 |
+| -------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| GPT      | `--backend claude --no-session-persistence --claude-model {{REVIEW_GPT_MODEL}} --claude-effort {{REVIEW_GPT_EFFORT}}`   | 正确性、安全、回归及测试缺口         |
+| Grok     | `--backend claude --no-session-persistence --claude-model {{REVIEW_GROK_MODEL}} --claude-effort {{REVIEW_GROK_EFFORT}}` | 交互、可访问性、设计一致性及相关安全 |
 
-3. **⛔ 立即创建 Team — 这是你的第一个工具调用动作**
-   - 你必须现在就调用 TeamCreate 工具。不是稍后，不是在 Phase 2，而是 **现在**。
-   - 调用 TeamCreate，参数：team_name 设为 `<任务名>-team`，description 设为任务描述。
-   - 这一步创建了共享任务板和通信通道。后续所有 Agent 调用都必须带上这个 team_name。
-   - 如果 TeamCreate 失败（Agent Teams 未启用），输出启用指引后终止。
+3. 按宿主实际机制等待结果，这些外部 profile 不使用 resume 或保存可恢复 SESSION_ID；失败与不可用分别保留，按实际错误判断恢复动作
+4. Reviewer 整合两路结果，回到当前源码及调用者核实每项 finding，保留来源，按 Critical、Warning、Info 分级，报告事实与建议
 
----
+## Phase 7: FIX
 
-### Phase 1: REQUIREMENT
+1. 原负责人持续修复授权范围内已确认的问题，Critical 和 High 问题解决后再交付；合并同一写入区域的修复职责
+2. 优先续接原 Dev，明确新发现、适用输入及撤销的旧要求，继续使用原工作归属，按实际调用建立本次运行关联
+3. 验证真实改变的行为及受影响检查，复用仍有效的其他证据；复查按真实变化、风险与缺失证据安排
+4. 具体外部条件受阻时保存工作点、结果与恢复入口，独立工作继续；新范围或权限需要用户具体决定
 
-**执行者**：Lead（你自己）
+## Phase 8: INTEGRATION
 
-1. **需求增强**
-   - 分析 $ARGUMENTS 的意图、缺失信息、隐含假设。
-   - 补全为结构化需求：明确目标、技术约束、范围边界、验收标准。
+1. 对当前候选执行或复用完整测试、lint、typecheck 和其他明确要求的最终验收，分别记录实际结果与未完成项
+2. 保存 `.claude/team-plan/<任务名>-report.md`，包含阶段结果、变更摘要、来源明确的审查结论、必要验证、输入基准及准确证据入口
+3. 验收、成果采用和相关执行状态均处理后结束业务任务，向用户报告功能变化和实际验证；提交、推送及发布分别遵循用户授权
+4. 团队工作全部结束且没有需要继续的职责后，按宿主协议停止成员、确认实际进程与写入结束，再清理本团队；仍有续作价值的身份按宿主能力保留，历史数据清理另取授权
 
-2. **生成 mini-PRD**
-   - 用 Glob/Grep/Read 快速扫描项目结构，了解技术栈。
-   - 写入 `.claude/team-plan/<任务名>-prd.md`：
+## 完成标准
 
-   ```markdown
-   # PRD: <任务名>
+八阶段职责已完成或有明确不适用依据；PRD、蓝图、计划与报告均可定位，必需成果验收完成，确认范围内的问题解决，失败与未验证覆盖如实保留
 
-   ## 目标
-
-   <一句话描述>
-
-   ## 功能范围
-
-   - 包含：`[列表]`
-   - 不包含：`[列表]`
-
-   ## 技术上下文
-
-   - 技术栈：`[自动检测]`
-   - 项目结构：`[关键目录]`
-
-   ## 验收标准
-
-   - `[AC-1]` <可验证条件>
-   - `[AC-2]` ...
-   ```
-
-3. **用户确认**
-   - 用 `AskUserQuestion` 展示 PRD 摘要，请求确认或补充。
-
----
-
-### Phase 2: ARCHITECTURE
-
-**执行者**：Lead 调用后端/前端模型 → Architect teammate 综合
-
-1. **Team 已在 Phase 0 创建**，直接使用已有的 team_name。
-
-2. **{{BACKEND_PRIMARY}} + {{FRONTEND_PRIMARY}} 并行分析（PARALLEL）**
-   - **CRITICAL**: 必须在一条消息中同时发起两个 Bash 调用，`run_in_background: true`。
-
-   **FIRST Bash call ({{BACKEND_PRIMARY}})**:
-
-   ```
-   Bash({
-     command: [
-       "~/.claude/bin/codeagent-wrapper {{LITE_MODE_FLAG}}--progress --backend " +
-         "{{BACKEND_PRIMARY}} - \"{{WORKDIR}}\" <<'EOF'",
-       "ROLE_FILE: ~/.claude/.ccg/prompts/{{BACKEND_PRIMARY}}/architect.md",
-       "<TASK>",
-       "需求：<PRD 内容>",
-       "请分析后端架构：模块边界、API 设计、数据模型、依赖关系、实施建议。",
-       "</TASK>",
-       "EOF",
-     ].join('\n'),
-     run_in_background: true,
-     timeout: 3600000,
-     description: "{{BACKEND_PRIMARY}} 后端架构分析"
-   })
-   ```
-
-   **SECOND Bash call ({{FRONTEND_PRIMARY}}) - IN THE SAME MESSAGE**:
-
-   ```
-   Bash({
-     command: [
-       "~/.claude/bin/codeagent-wrapper {{LITE_MODE_FLAG}}--progress --backend " +
-         "{{FRONTEND_PRIMARY}} - \"{{WORKDIR}}\" <<'EOF'",
-       "ROLE_FILE: ~/.claude/.ccg/prompts/{{FRONTEND_PRIMARY}}/architect.md",
-       "<TASK>",
-       "需求：<PRD 内容>",
-       "请分析前端架构：组件拆分、状态管理、路由设计、UI/UX 要点、实施建议。",
-       "</TASK>",
-       "EOF",
-     ].join('\n'),
-     run_in_background: true,
-     timeout: 3600000,
-     description: "{{FRONTEND_PRIMARY}} 前端架构分析"
-   })
-   ```
-
-   **等待结果**:
-
-   ```
-   TaskOutput({ task_id: "<codex_task_id>", block: true, timeout: 600000 })
-   TaskOutput({ task_id: "<frontend_task_id>", block: true, timeout: 600000 })
-   ```
-
-   ⛔ **前端模型失败必须重试**：若前端模型调用失败，最多重试 2 次（间隔 5 秒）。3 次全败才跳过。⛔ **后端模型结果必须等待**
-   ：后端模型执行 5-15 分钟属正常，超时后继续轮询，禁止跳过。
-
-3. **Spawn Architect teammate**
-   - 先调用 TaskCreate 工具，subject 为 "架构蓝图设计"。
-   - 然后调用 Agent 工具 spawn Architect。 **你必须在 Agent 工具调用中设置以下参数**：
-     - **team_name**: 设为 Phase 0 创建的 team name（如 `todo-crud-team`）
-     - **name**: 设为 `"architect"`
-     - **model**: 设为 `"opus"`
-     - **prompt**: 包含 PRD 内容、后端/前端模型 分析摘要（如有）、WORKDIR、以及指令（扫描代码库→设计蓝图→输出文件分配矩阵→写入
-       .claude/team-plan/→标记 completed）
-   - 调用 TaskUpdate 将任务 owner 设为 `"architect"`。
-   - 等待 Architect 完成（它会自动发消息通知你）。
-
-4. **读取蓝图**
-   - Read `.claude/team-plan/<任务名>-blueprint.md`
-   - 验证文件分配矩阵完整性（每个文件只在一个 Dev 集合中）。
-
-5. **Shutdown Architect**
-   - `SendMessage({ to: "architect", message: { type: "shutdown_request" } })`
-
----
-
-### Phase 3: PLANNING
-
-**执行者**：Lead（你自己）
-
-1. **基于蓝图拆分子任务**
-   - 读取蓝图中的文件分配矩阵。
-   - 为每个 Dev 文件集合创建一个子任务。
-   - 每个子任务必须包含：
-     - 精确的文件范围（从蓝图的文件分配矩阵）
-     - 具体的实施步骤（从蓝图的设计方案）
-     - 验收标准（从蓝图和 PRD）
-
-2. **确保文件隔离**
-   - 校验：任何文件不出现在两个子任务中。
-   - 若发现重叠 → 将重叠文件放入同一子任务，或设置依赖关系。
-
-3. **并行分层**
-   - Layer 1：无依赖的子任务（可并行）。
-   - Layer 2：依赖 Layer 1 的子任务。
-
-4. **写入计划文件**
-   - 路径：`.claude/team-plan/<任务名>-plan.md`
-   - 格式同现有 team-plan 输出格式（见 `/ccg:team-plan`）。
-
-5. **用户确认**
-   - 用 `AskUserQuestion` 展示计划摘要：
-     ```
-     📋 即将并行实施：
-     - 子任务：N 个
-     - 并行分组：Layer 1 (X 个并行) → Layer 2 (Y 个)
-     - Dev 数量：N 个
-     确认开始？
-     ```
-
----
-
-### Phase 4: DEVELOPMENT
-
-**执行者**：Dev × N teammates（⛔ 必须并行）
-
-⛔ **核心规则：所有同 Layer 的 Dev 必须在同一条消息中同时 spawn，让它们并行跑。禁止串行（spawn dev-1 → 等完成 → spawn
-dev-2）。**
-
-1. **一次性创建所有 Task + 设置依赖**
-   - 为蓝图中的每个子任务调用 TaskCreate（在同一轮完成所有 TaskCreate）。
-   - 如有 Layer 依赖：用 TaskUpdate 的 addBlockedBy 设置。
-
-2. **⛔ 在同一条消息中并行 spawn 所有同 Layer 的 Dev**
-   - 你必须在 **一条消息中发起多个 Agent 工具调用**，每个 Dev 一个 Agent 调用。
-   - 例如 3 个并行 Dev，你的这条消息应包含 3 个 Agent 工具调用，它们会同时启动。
-   - 每个 Agent 调用必须设置：
-     - **team_name**: Phase 0 创建的 team name
-     - **name**: `"dev-1"`, `"dev-2"`, `"dev-3"` 等
-     - **model**: `"sonnet"`
-     - **prompt**: 包含该 Dev 的子任务内容、WORKDIR、文件范围约束、实施步骤、验收标准
-   - spawn 后立即对每个 Task 调用 TaskUpdate 设 owner。
-
-   示意（3 个 Dev 并行）：你的一条消息中同时包含：
-   - Agent (team_name=T, name="dev-1", prompt="...任务1...")
-   - Agent (team_name=T, name="dev-2", prompt="...任务2...")
-   - Agent (team_name=T, name="dev-3", prompt="...任务3...") 三个 Dev 同时启动，并行工作。
-
-3. **等待所有 Dev 完成**
-   - teammates 完成后会自动发消息通知，无需轮询。
-   - 如果某个 Dev 遇到问题并发消息求助：通过 SendMessage 回复指导。
-   - 如果某个 Dev 失败：记录失败原因，不影响其他 Dev 继续。
-
-4. **Layer 2（如有）**
-   - Layer 1 所有 Dev 完成后，同样在一条消息中并行 spawn Layer 2 的所有 Dev。
-
-5. **所有 Dev 完成后，Shutdown 所有 Dev**
-   - 逐一发送 shutdown_request。
-
----
-
-### Phase 5: TESTING
-
-**执行者**：QA teammate
-
-1. **收集变更清单**
-   - 运行 `git diff --name-only` 获取所有变更文件列表。
-
-2. **Spawn QA teammate**
-   - 调用 TaskCreate，subject 为 "QA: 全量测试验证"。
-   - 调用 Agent 工具， **必须设置以下参数**：
-     - **team_name**: Phase 0 创建的 team name
-     - **name**: `"qa"`
-     - **model**: `"sonnet"`
-     - **prompt**: 包含变更文件列表、验收标准、WORKDIR、以及指令（检测测试框架→写测试→跑全量→输出报告→标记 completed）
-   - 调用 TaskUpdate 设 owner 为 `"qa"`。
-   - 等待 QA 完成（它会自动发消息通知你）。
-
-3. **读取 QA 报告**
-   - 从 QA 的消息或任务 metadata 中获取质量报告。
-   - 如果测试全部通过 → 继续 Phase 6。
-   - 如果测试失败 → 记录失败项，继续 Phase 6（Review 可能发现根因）。
-
-4. **Shutdown QA**
-   - `SendMessage({ to: "qa", message: { type: "shutdown_request" } })`
-
----
-
-### Phase 6: REVIEW
-
-**执行者**：Lead 编排 GPT、Grok reviewer 并汇总确认
-
-1. **准备审查材料**
-   - `Bash: git diff` 获取完整变更内容，并读取相关完整文件、蓝图和 QA 报告。
-
-2. **GPT、Grok 双路审查（PARALLEL）**
-   - Lead 在同一条消息中启动 GPT、Grok 两个 `Bash` 调用，均设为 `run_in_background: true`。
-   - 两个调用使用 `~/.claude/.ccg/prompts/claude/reviewer.md`。
-
-   | reviewer | wrapper 参数                                                                                                            | 重点                                     |
-   | -------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-   | GPT      | `--backend claude --no-session-persistence --claude-model {{REVIEW_GPT_MODEL}} --claude-effort {{REVIEW_GPT_EFFORT}}`   | 后端逻辑、正确性、安全、回归与测试缺口   |
-   | Grok     | `--backend claude --no-session-persistence --claude-model {{REVIEW_GROK_MODEL}} --claude-effort {{REVIEW_GROK_EFFORT}}` | 前端交互、可访问性、设计一致性与前端安全 |
-   - 使用 `TaskOutput` 等待两个结果。
-   - 单个 reviewer 失败时最多重试两次，随后仅标记该 reviewer 不可用。
-   - reviewer 不使用 `resume` 或保存 `SESSION_ID`。
-
-3. **Spawn Reviewer teammate**
-   - 调用 TaskCreate，subject 为 "Review: 整合外部审查报告"。
-   - 调用 `Agent(team_name=..., name="reviewer")`，输入完整 diff、GPT/Grok 审查 JSON、QA 报告、蓝图和 WORKDIR。
-   - 指示 Reviewer 只整合 GPT、Grok finding，回到当前源码确认位置并分级，不生成独立审查意见。
-   - 调用 TaskUpdate 将任务 owner 设为 `"reviewer"`，等待完成。
-
-4. **读取审查报告**
-   - 从 Reviewer 消息中读取 Critical / Warning / Info 列表。
-   - 向用户展示审查摘要。
-
-5. **Shutdown Reviewer**
-   - `SendMessage({ to: "reviewer", message: { type: "shutdown_request" } })`
-
----
-
-### Phase 7: FIX (Evaluator-Optimizer Loop)
-
-**执行者**：Dev teammate (s)，最多 2 轮
-
-**FIX_ROUND = 0**
-
-1. **判断是否需要修复**
-   - 如果 Critical == 0 → 跳过 Phase 7，直接进入 Phase 8。
-   - 如果 Critical > 0 → 进入修复循环。
-
-2. **修复循环（最多 2 轮）**
-
-   **WHILE Critical > 0 AND FIX_ROUND < 2:**
-
-   a. **FIX_ROUND += 1**
-
-   b. **创建修复任务**
-   - 为每个 Critical finding 创建修复任务。
-   - 根据 finding 的文件归属，分配给对应的 Dev。
-   - 如果多个 finding 涉及同一文件 → 合并为一个修复任务。
-
-   c. **Spawn Fix Dev teammate (s)**
-   - 调用 Agent 工具， **必须设置以下参数**：
-     - **team_name**: Phase 0 创建的 team name
-     - **name**: `"fix-dev-1"`, `"fix-dev-2"`, ... 依次命名
-     - **model**: `"sonnet"`
-     - **prompt**: 包含 Critical findings（文件、行号、描述、修复建议）、文件范围约束、WORKDIR
-
-   d. **等待修复完成**
-
-   e. **Shutdown Fix Dev (s)**
-
-   f. **轻量验证**
-   - Lead 通过 Bash 运行测试命令验证修复：
-     ```
-     Bash: cd {{WORKDIR}} && <测试命令>
-     ```
-   - 快速检查修复的 Critical 是否解决（Read 修复的文件验证）。
-
-   g. **更新 Critical 计数**
-   - 如果 Critical 仍 > 0 且 FIX_ROUND < 2 → 继续循环。
-   - 如果 FIX_ROUND >= 2 且 Critical 仍 > 0 → 退出循环，报告用户。
-
-3. **修复循环结束**
-   - 如果所有 Critical 已修复 → 继续 Phase 8。
-   - 如果仍有 Critical → 用 `AskUserQuestion` 报告：
-     ```
-     经过 2 轮自动修复，仍有 N 个 Critical 问题未解决：
-     - [C-X] 描述...
-     选择：继续手动修复 / 跳过并提交
-     ```
-
----
-
-### Phase 8: INTEGRATION
-
-**执行者**：Lead（你自己）
-
-1. **全量验证**
-   - 运行完整测试套件：`Bash: cd {{WORKDIR}} && <测试命令>`
-   - 运行 lint（如有）。
-   - 运行 typecheck（如有）。
-
-2. **知识沉淀**
-   - 写入最终报告到 `.claude/team-plan/<任务名>-report.md`：
-
-   ```markdown
-   # Team Report: <任务名>
-
-   ## 概述
-
-   <一句话描述完成的工作>
-
-   ## 团队编制
-
-   - Architect: 1
-   - Dev: N
-   - QA: 1
-   - Reviewer: 1
-   - 架构外援: {{BACKEND_PRIMARY}} + {{FRONTEND_PRIMARY}}
-   - 审查外援: GPT + Grok
-
-   ## 阶段执行摘要
-
-   | 阶段         | 状态      | 关键产出        |
-   | ------------ | --------- | --------------- |
-   | Requirement  | ✅        | PRD             |
-   | Architecture | ✅        | 蓝图 + 文件分配 |
-   | Planning     | ✅        | N 个子任务      |
-   | Development  | ✅/⚠️     | 变更文件列表    |
-   | Testing      | ✅/❌     | 测试报告        |
-   | Review       | ✅/⚠️     | 审查报告        |
-   | Fix          | ✅/⚠️/N/A | 修复 N 轮       |
-
-   ## 变更摘要
-
-   | Dev   | 子任务 | 状态  | 修改文件     |
-   | ----- | ------ | ----- | ------------ |
-   | dev-1 | <名称> | ✅/❌ | file1, file2 |
-   | dev-2 | <名称> | ✅/❌ | file3        |
-
-   ## 审查结论
-
-   - Critical: 0 ✅
-   - Warning: N
-   - Info: N
-
-   ## 测试结论
-
-   - 通过: N / 总计: N
-   - Lint: ✅/❌
-   - Typecheck: ✅/❌
-
-   ## 后续建议
-
-   1. `[建议项]`
-   ```
-
-3. **输出最终摘要**
-   - 向用户展示简洁的完成报告。
-
-4. **清理 Team**
-   - 确保所有 teammates 已 shutdown。
-   - 如果仍有活跃的 teammates → 逐一发送 shutdown_request。
-   - `TeamDelete()` 清理 team。
-
----
-
-**Exit Criteria**
-
-- [ ] 所有 8 个阶段已执行（或明确跳过并记录原因）
-- [ ] PRD、蓝图、计划、报告 4 个产物文件已写入 `.claude/team-plan/`
-- [ ] 所有 Critical 审查问题已修复（或用户确认跳过）
-- [ ] 测试通过（或用户确认接受失败项）
-- [ ] Team 已清理（所有 teammates shutdown + TeamDelete）
-- [ ] 最终报告已输出给用户
+团队状态按实际运行处理，工作完成与业务任务 finish 分别记录，状态文件中的终态由真实停写及宿主证据支持
 
 <!-- CCG:TEAM:UNIFIED:END -->

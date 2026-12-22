@@ -2,7 +2,7 @@
 description: '{{BACKEND_PRIMARY}} 全权执行计划 - 读取 /ccg:plan 产出的计划文件，{{BACKEND_PRIMARY}} 承担 MCP 搜索 + 代码实现 + 测试，多模型审核'
 ---
 
-# Codex-Exec - Codex 全权执行计划
+# Codex-Exec - 由 {{BACKEND_PRIMARY}} 执行计划
 
 $ARGUMENTS
 
@@ -13,7 +13,7 @@ $ARGUMENTS
 **与 `/ccg:plan` 配对使用**：
 
 ```
-/ccg:plan → 多模型协同规划（Codex ∥ frontend 模型 分析 → Claude 综合）
+/ccg:plan → 按当前路由分析前后端需求，由主会话整合计划
                 ↓ 计划文件 (.claude/plan/xxx.md)
 /ccg:codex-exec → {{BACKEND_PRIMARY}} 全权执行（MCP 搜索 + 代码实现 + 测试）
                 ↓ 代码变更
@@ -22,15 +22,21 @@ $ARGUMENTS
 
 **与 `/ccg:execute` 的区别**：
 
-| 维度          | `/ccg:execute`                                               | `/ccg:codex-exec`                |
-| ------------- | ------------------------------------------------------------ | -------------------------------- |
-| 代码实现      | Claude 重构 {{BACKEND_PRIMARY}}/{{FRONTEND_PRIMARY}} 的 Diff | **{{BACKEND_PRIMARY}} 直接实现** |
-| MCP 搜索      | Claude 调用 MCP                                              | **{{BACKEND_PRIMARY}} 调用 MCP** |
-| Claude 上下文 | 高（搜索结果 + 代码全进来）                                  | **极低（只看摘要 + diff）**      |
-| Claude token  | 大量消耗                                                     | **极少消耗**                     |
-| 审核          | 多模型审查                                                   | **多模型审查（不变）**           |
+| 维度     | `/ccg:execute`                   | `/ccg:codex-exec`                |
+| -------- | -------------------------------- | -------------------------------- |
+| 代码实现 | Claude 核对并应用模型建议的 Diff | **{{BACKEND_PRIMARY}} 直接实现** |
+| MCP 搜索 | Claude 调用 MCP                  | **{{BACKEND_PRIMARY}} 调用 MCP** |
+| 审核     | 多模型审查                       | **多模型审查（不变）**           |
 
 ---
+
+## 持续执行合同
+
+执行者负责完整调查、实现、修复、验证与必要文档，按当前宿主和用户配置自评模型、工具、fresh／fork／resume 及层级，所有模型档位保持 max；默认不新增并发、token、时长、深度或后台工具权限上限，实际用户限制与宿主能力继续生效
+
+派发与续接按 `phase-guide.md § 1.5` 登记来源 task／work／run、写入归属、调用意图及实际回执，执行者通过控制器维护负责工作的进度与产物；局部技术问题自行处理，原身份有价值时继续复用，前台切换保持原后台归属
+
+模型路由遵循 `model-router.md`，原生 Claude route 使用宿主能力，以下 wrapper 示例用于已配置的外部 route；本命令保留执行者自行使用 MCP 检索与 GPT、Grok 双路审查功能
 
 ## 语言协议
 
@@ -61,7 +67,6 @@ Bash({
     "EXEC_EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "简短描述"
 })
 ```
@@ -79,7 +84,6 @@ Bash({
     "EXEC_EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "简短描述"
 })
 ```
@@ -104,21 +108,15 @@ reviewer 不使用
 | ---- | ------------------------------------------------------------------------------- |
 | 审查 | `~/.claude/.ccg/prompts/claude/reviewer.md`，供 GPT、Grok 两个外部 profile 共用 |
 
-**等待后台任务**（最大超时 600000ms = 10 分钟）：
+**等待后台任务**
 
-```
-TaskOutput({ task_id: "<task_id>", block: true, timeout: 600000 })
-```
+使用当前宿主实际支持的等待工具与完成通知，参数按当次 schema 选择；普通问答和持续修复保留原执行者，独立工作按自己的实际前置条件继续
 
 **重要**：
 
-- 必须指定 `timeout: 600000`，否则默认只有 30 秒会导致提前超时
-- 若 10 分钟后仍未完成，继续用 `TaskOutput` 轮询， **绝对不要 Kill 进程**
-- 若因等待时间过长跳过了等待， **必须调用 `AskUserQuestion` 询问用户选择继续等待还是 Kill Task**
-- ⛔ **前端模型失败必须重试**：若前端模型调用失败（非零退出码或输出包含错误信息），最多重试 2 次（间隔 5 秒）。仅当 3
-  次全部失败时才跳过前端模型结果并使用单模型结果继续。
-- ⛔ **后端模型结果必须等待**：后端模型执行时间较长（5-15 分钟）属于正常。TaskOutput 超时后必须继续用 TaskOutput 轮询，*
-  _绝对禁止在后端模型未返回结果时直接跳过或继续下一阶段_*。已启动的后端任务若被跳过 = 浪费 token + 丢失结果。
+回执缺失或等待超时时保留启动未知和原写入归属，通过原调用与宿主记录核对受理情况，确认未受理后再重试；实际错误可恢复时按证据修正，失败、不可用和未完成分别保留
+
+暂停或取消时停止新增调度并保存工作点，实际进程、子进程及写入结束后再释放或转移归属，已有有效成果保持可复用
 
 ---
 
@@ -139,37 +137,37 @@ TaskOutput({ task_id: "<task_id>", block: true, timeout: 600000 })
    - 技术方案
    - 实施步骤
    - 关键文件列表
-   - SESSION_ID（`CODEX_SESSION` / `FRONTEND_SESSION`）
+   - 实际可恢复身份（`BACKEND_SESSION` / `FRONTEND_SESSION`，兼容旧计划的 `CODEX_SESSION`）
 
-3. **执行前确认**：向用户展示计划摘要，确认后执行：
+3. **核对执行授权**：复用相同方案批准，已授权且范围明确时直接继续；新目标、新权限或未获批准的不可逆操作才请求具体决定，计划摘要包含：
 
    ```markdown
    ## 即将执行
 
    **任务**：<计划标题>
-   **模式**：Codex 全权执行
+   **模式**：{{BACKEND_PRIMARY}} 执行计划
    **步骤**：<N 步>
    **关键文件**：<N 个>
 
-   Codex 将自主完成：MCP 搜索 + 代码实现 + 测试验证
+   {{BACKEND_PRIMARY}} 将使用可用工具检索代码、实施计划并验证结果
    GPT、Grok 将以独立临时会话进行后端与前端审查
 
-   确认执行？(Y/N)
+   具体未决选择或授权缺口：<有需要时列出>
    ```
 
 ---
 
-### ⚡ Phase 1：Codex 全权执行
+### ⚡ Phase 1：{{BACKEND_PRIMARY}} 执行计划
 
 `[模式：执行]`
 
-**将计划转化为 Codex 结构化指令，一次性下发**：
+**将完整计划和执行要求一并交给 {{BACKEND_PRIMARY}}**：
 
 ```
 Bash({
   command: [
     "~/.claude/bin/codeagent-wrapper {{LITE_MODE_FLAG}}--progress --with-mcp --backend " +
-      "{{BACKEND_PRIMARY}} resume <CODEX_SESSION> - \"{{WORKDIR}}\" <<'EXEC_EOF'",
+      "{{BACKEND_PRIMARY}} resume <BACKEND_SESSION> - \"{{WORKDIR}}\" <<'EXEC_EOF'",
     "<TASK>",
     "You are a full-stack execution agent. Implement the following plan end-to-end.",
     "",
@@ -180,10 +178,10 @@ Bash({
     "",
     "### Step 1: Context Verification",
     "Before coding, verify you have sufficient context:",
-    "- Use ace-tool MCP (search_context) to search for relevant existing code patterns",
+    "- Use a code search MCP tool only if enabled and available in this session. Otherwise use rg or grep.",
     "- Read the key files listed in the plan to understand current implementation",
-    "- If the plan references external libraries/APIs, use context7 MCP to query their latest documentation",
-    "- If latest information is needed, use grok-search MCP for web search",
+    "- For external APIs, use an available documentation tool or check the pinned versions and bundled docs.",
+    "- Use web search only when authorized and available. Report anything you could not verify.",
     "",
     "### Step 2: Implementation",
     "Implement each step from the plan in order:",
@@ -205,7 +203,7 @@ Bash({
     "Respond with a structured report:",
     "",
     "### CONTEXT_GATHERED",
-    "<What information was searched/found, key findings from MCP tools>",
+    "<What the executor looked up, which tools it used and what it found>",
     "",
     "### CHANGES_MADE",
     "For each file changed:",
@@ -224,14 +222,13 @@ Bash({
     "EXEC_EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
-  description: "Codex 全权执行：<计划标题>"
+  description: "{{BACKEND_PRIMARY}} 执行计划：<计划标题>"
 })
 ```
 
 **📌 记录 SESSION_ID**（`CODEX_EXEC_SESSION`）
 
-如果计划中无 `CODEX_SESSION`（用户跳过了 `/ccg:plan` 的多模型分析），则使用新会话。
+优先读取计划中的 `BACKEND_SESSION`，兼容旧计划的 `CODEX_SESSION`；原执行已停止且身份适用时按实际宿主续接，缺失时使用完整当前合同与必要材料创建新身份
 
 用 `TaskOutput` 等待完成。
 
@@ -243,22 +240,22 @@ Bash({
 
 **Lead 只整理材料并启动审查，不自行判定实现质量**：
 
-1. **读取 Codex 报告**：解析 CONTEXT_GATHERED / CHANGES_MADE / VERIFICATION_RESULTS / REMAINING_ISSUES。
+1. **读取执行报告**：解析 CONTEXT_GATHERED / CHANGES_MADE / VERIFICATION_RESULTS / REMAINING_ISSUES
 2. **收集审查上下文**：
 
    ```
    Bash({ command: "git diff HEAD", description: "获取审查变更" })
    ```
 
-3. **准备 GPT、Grok 输入**：附上完整 diff、相关完整文件、计划约束和 Codex 验证结果，随后进入 Phase 3。
+3. **准备 GPT、Grok 输入**：附上完整 diff、相关完整文件、计划约束和执行者的验证结果，随后进入 Phase 3
 
 ---
 
-### 🔄 Phase 2.5：审查后追加指令（仅在存在已确认 Critical finding 时）
+### 🔄 Phase 2.5：修复已确认的范围内问题
 
 `[模式：追加]`
 
-**复用 Codex 会话，下发已确认问题的修正指令**：
+**复用原执行者的会话，下发已确认问题的修正指令**：
 
 ```
 Bash({
@@ -281,12 +278,11 @@ Bash({
     "FIXEOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
-  description: "Codex 修正：<问题简述>"
+  description: "{{BACKEND_PRIMARY}} 修正：<问题简述>"
 })
 ```
 
-等待完成后重新进入 Phase 3。 **最多 2 轮返工**，超过后将未解决问题报告给用户。
+原执行者持续处理当前授权范围内已确认问题，修复后只复验受影响检查；已有评审仍适用时直接复用，复查按真实变化、风险和缺失证据安排，具体外部阻塞保存工作点和恢复条件
 
 ---
 
@@ -317,14 +313,14 @@ Bash({
    `TaskOutput` 等待两个结果，不得 `resume` 或保存 reviewer `SESSION_ID`。
 
 3. **整合审查意见**：
-   - 合并 GPT、Grok 两份报告并去重，每项回到当前源码确认
-   - **Critical** → 必须修复
-   - **Warning** → 建议修复，报告给用户决定
-   - **Info** → 记录不处理
+   - 合并 GPT、Grok 两份报告并去重，每项回到当前源码和调用方确认
+   - 严重度用于说明影响，原执行者持续修复授权范围内已确认的问题
+   - 真实超出目标、权限或用户独有信息缺失时，按 `phase-guide.md § 3` 处理具体事项，独立工作继续
 
-4. **执行修复**（如有 Critical）：
-   - 将已确认的 Critical finding 下发给 {{BACKEND_PRIMARY}} 修复
-   - 修复后重新执行 Phase 3
+4. **执行修复与复验**：
+   - 将已确认且属于当前范围的问题交原执行者处理，Critical 和 High 问题解决后交付
+   - 完整候选按 `phase-guide.md § 9` 合并适用检查，修复后只复验影响项，适用的既有评审继续复用
+   - 当前完整验收缺项或失败时保留未完成状态，复查按真实变化、风险及证据缺口安排
 
 ---
 
@@ -343,10 +339,10 @@ Bash({
 | ---- | ------------------------------------------------- |
 | 计划 | <计划文件路径>                                    |
 | 模式 | {{BACKEND_PRIMARY}} 全权执行 + GPT、Grok 外部审核 |
-| 搜索 | <Codex 使用了哪些 MCP 工具，关键发现>             |
+| 搜索 | <执行者使用的检索工具和主要发现>             |
 | 变更 | <N 个文件，+X/-Y 行>                              |
 | 测试 | <通过/失败>                                       |
-| 返工 | <0/1/2 轮>                                        |
+| 修复 | <实际处理结果及未完成项>                          |
 
 ### 变更清单
 
@@ -358,12 +354,11 @@ Bash({
 
 - GPT 审查：<通过/发现 N 个问题>
 - Grok 审查：<通过/发现 N 个问题>
-- 整合处理：<已修复 N 个 Critical，N 个 Warning 待用户决定>
+- 整合处理：<范围内已确认问题的实际处理结果及具体阻塞>
 
-### 后续建议
+### 实际验证与未完成项
 
-1. [ ] <建议的测试步骤>
-2. [ ] <建议的验证步骤>
+<已执行检查、适用输入及覆盖；未完成项的具体原因与恢复条件>
 ```
 
 ---
@@ -374,9 +369,9 @@ Bash({
 2. **{{BACKEND_PRIMARY}} 全权执行** — MCP 搜索、文档查询、代码检索、实现、测试全由 {{BACKEND_PRIMARY}} 完成。
 3. **GPT、Grok 双 profile 审核** — 两者使用独立临时会话交叉审查，主 Claude 只汇总结果。
 4. **结论依据** — 每项 finding 必须回到当前源码确认。
-5. **一次性下发** — 尽量一次给 Codex 完整指令 + 完整计划，减少来回通信。
-6. **最多 2 轮返工** — 超过 2 轮后报告未解决问题，避免无限循环。
-7. **计划对齐** — Codex 实现必须在计划范围内，超出范围的变更视为违规。
+5. **一次性下发** — 将完整指令和计划一起交给执行者，减少往返沟通
+6. **持续修复与证据复用** — 原负责人持续处理范围内已确认问题，修复只复验影响项，具体外部阻塞保存工作点和恢复条件
+7. **执行范围** — 执行者只实施计划中已获授权的变更
 
 ---
 
@@ -402,12 +397,12 @@ Bash({
           ┌─────────┴─────────┐
           ↓                   ↓
    /ccg:execute        /ccg:codex-exec
-   (Claude 重构)       (Codex 全权)
-   Claude 高消耗       Claude 极低消耗
+   (Claude 核对实施)       (按配置执行)
+   复用有效上下文     复用原执行者
    精细控制             高效执行
 ```
 
 用户可根据任务特点选择：
 
-- **需要精细控制** → `/ccg:execute`（Claude 逐行重构）
-- **需要高效执行** → `/ccg:codex-exec`（Codex 一把梭）
+- **需要精细控制** → `/ccg:execute`（Claude 核对并实施）
+- **执行者负责完整实现** → `/ccg:codex-exec`（含检索、实现与验证）

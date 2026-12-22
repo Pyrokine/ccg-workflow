@@ -9,7 +9,7 @@ description: '初始化项目 AI 上下文：生成根级与模块级 CLAUDE.md 
 ## 使用方法
 
 ```bash
-/init <项目摘要或名称>
+/ccg:init <项目摘要或名称>
 ```
 
 ## 上下文
