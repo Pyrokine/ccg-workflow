@@ -34,7 +34,7 @@ beforeEach(async () => {
     [`${release}/SHA256SUMS`, sums],
     [`${release}/${asset}`, binary],
   ])
-  version = '5.16.0-aug.2'
+  version = '5.17.0-aug.1'
   probe.mockClear()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.stubGlobal(

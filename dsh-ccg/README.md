@@ -1,4 +1,4 @@
-# dsh-ccg 0.5.2
+# dsh-ccg 0.5.3
 
 **CCG's multi-model role matrix for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — seven
 role-pinned delegation tools, each on its own model, with no external CLI. Any role can answer as a panel of models, or

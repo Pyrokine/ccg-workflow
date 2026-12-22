@@ -9,6 +9,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## \[Unreleased]
 
+## \[3.8.4-aug.1] - 2026-12-22
+
+### Added
+
+- Open the configuration menu with `ccg menu`. Use `ccg update` in an interactive terminal to refresh installed
+  workflows from the current checkout. Pull and build the source first to update the CLI itself
+- Link an existing Claude Code installation to a local checkout with `node bin/link-local.mjs`. Subsequent builds
+  refresh installations linked to that checkout
+- Set `general.interactionMode` to `unattended` to continue authorized work without stopping for routine choices.
+  Claude Code can resume pending steps through its Stop hook. Codex shares the task records but does not run that hook
+- Track background work under its original task even when the foreground task changes. Associate acceptance criteria
+  with their inputs and results so a change invalidates only the affected evidence
+- Reuse language checks with `/ccg:verify-quality src --evidence <file>`. Matching failures stay visible;
+  changes to inputs, tools, configuration or coverage trigger a fresh check
+- Register shared project rules and local references in `.context/`. Tasks can track changes to specific document
+  sections and check their contents before completion
+
+### Changed
+
+- `codeagent-wrapper` 5.17.0-aug.1 starts dependent tasks as soon as their prerequisites succeed. Use
+  `--parallel - [workdir]` to supply a default directory; each task can override it, including with `.`
+- The installer verifies wrapper downloads against `SHA256SUMS` before running them. For older releases without a
+  manifest, it checks the GitHub asset digest. If verification fails, it leaves the installed binary in place
+- `dsh-ccg` 0.5.3 adds DeepSeek Harness `0.2.2-rc.5` support. The provider now controls delegation depth by default.
+  Set `confirmHires: true` to require confirmation before hiring and `isolateChildren: true` to filter child tools.
+  Explicit isolation requires a provider with `toolFilter` support
+
+### Fixed
+
+- Expose the same 20 skills through the Claude Code marketplace and direct plugin loading
+- Preserve unrelated hook handlers on reinstall. `ccg doctor` checks registrations across all eight Claude Code
+  events used by CCG and warns about outdated hook timeouts
+- Report unknown CLI commands and options with a nonzero exit status and a help hint
+- Treat denied Antigravity actions as failures even when the backend reports success, retaining any partial response
+- Reserve files before starting DSH teammates and release ownership only after the teammate and its descendants stop
+
+### Removed
+
+- Removed sponsor banners and provider recommendations from the homepages and setup menus. Official login and custom
+  API endpoints remain available. `SponsorGateway` no longer exposes `signupUrl`, `tagline` or `getKeyNote`
+- Codex mode no longer adds providers or creates `config.toml` during installation. Upgrades preserve existing settings.
+  Uninstall keeps the selected provider and user edits when cleaning up entries from older installations
+
 ## \[3.7.4-aug.2] - 2026-11-17
 
 ### Added

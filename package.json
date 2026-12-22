@@ -1,6 +1,6 @@
 {
   "name": "ccg-workflow",
-  "version": "3.7.4-aug.2",
+  "version": "3.8.4-aug.1",
   "description": "Multi-model collaboration for Claude Code, Codex, Antigravity, Grok, Kimi Code, and OpenCode",
   "type": "module",
   "private": true,

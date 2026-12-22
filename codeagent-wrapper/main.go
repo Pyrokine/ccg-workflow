@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	version               = "5.16.0-aug.2"
+	version               = "5.17.0-aug.1"
 	defaultWorkdir        = "."
 	defaultTimeout        = 7200 // seconds (2 hours)
 	defaultCoverageTarget = 90.0

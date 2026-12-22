@@ -458,5 +458,5 @@ or `node bin/ccg.mjs dsh uninstall` for the DSH plugin.
 
 ---
 
-v3.7.4-aug.2 | [Issues](https://github.com/Pyrokine/ccg-workflow/issues) | [Contributing](./CONTRIBUTING.md) |
+v3.8.4-aug.1 | [Issues](https://github.com/Pyrokine/ccg-workflow/issues) | [Contributing](./CONTRIBUTING.md) |
 [Releasing](./RELEASING.md)

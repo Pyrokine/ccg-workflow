@@ -77,7 +77,7 @@ async function createInstalledFixture(): Promise<void> {
     join(installDir, '.ccg', 'config.toml'),
     [
       '[general]',
-      'version = "3.7.4-aug.2"',
+      'version = "3.8.4-aug.1"',
       'language = "zh-CN"',
       '',
       '[routing.frontend]',
@@ -139,7 +139,7 @@ beforeEach(async () => {
   await fs.ensureDir(projectRoot)
   delete process.env.CCG_SESSION_KEY
   execFileSyncMock.mockReset()
-  execFileSyncMock.mockReturnValue(Buffer.from('codeagent-wrapper version 5.16.0-aug.2\n'))
+  execFileSyncMock.mockReturnValue(Buffer.from('codeagent-wrapper version 5.17.0-aug.1\n'))
 })
 
 afterEach(() => {
@@ -159,7 +159,7 @@ describe('doctor', () => {
 
     const output = await captureConsole(doctor)
 
-    expect(output).toContain('CCG Doctor v3.7.4-aug.2')
+    expect(output).toContain('CCG Doctor v3.8.4-aug.1')
     expect(output).toContain(`${hookScripts.length}/${hookScripts.length} scripts`)
     expect(output).toContain('9/9 handlers across 8/8 events')
     expect(output).toContain('No failures;')
@@ -305,9 +305,9 @@ describe('status', () => {
 
     const output = await captureConsole(status)
 
-    expect(output).toContain('3.7.4-aug.2')
+    expect(output).toContain('3.8.4-aug.1')
     expect(output).toContain('(matches)')
-    expect(output).toContain('v5.16.0-aug.2')
+    expect(output).toContain('v5.17.0-aug.1')
     expect(output).toContain('schema=v2, open=1, bindings=1')
     expect(output).not.toContain('Active task')
   })
@@ -326,7 +326,7 @@ describe('status', () => {
       if (String(command) === process.execPath && Array.isArray(args) && args.includes('resolve')) {
         return Buffer.from(`${JSON.stringify({ ok: true, kind: 'active', activeTaskId: 'session-task' })}\n`)
       }
-      return Buffer.from('codeagent-wrapper version 5.16.0-aug.2\n')
+      return Buffer.from('codeagent-wrapper version 5.17.0-aug.1\n')
     })
     process.chdir(projectRoot)
 

@@ -1,4 +1,4 @@
-# dsh-ccg 0.5.2
+# dsh-ccg 0.5.3
 
 **把 CCG 的多模型角色矩阵搬进 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 —— 七个角色委派工具，各自跑在自己的模型上，不依赖任何外部

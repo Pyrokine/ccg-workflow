@@ -421,5 +421,5 @@ Codex 主导模式和 DSH 插件各自卸载，分别使用 `node bin/ccg.mjs co
 
 ---
 
-v3.7.4-aug.2 | [Issues](https://github.com/Pyrokine/ccg-workflow/issues) | [Contributing](./CONTRIBUTING.md) |
+v3.8.4-aug.1 | [Issues](https://github.com/Pyrokine/ccg-workflow/issues) | [Contributing](./CONTRIBUTING.md) |
 [Releasing](./RELEASING.md)
