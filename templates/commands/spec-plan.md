@@ -6,31 +6,38 @@ description: '多模型分析 → 消除歧义 → 零决策可执行计划'
 
 **Core Philosophy**
 
-- The goal is to eliminate ALL decision points—implementation should be pure mechanical execution.
-- Every ambiguity must be resolved into explicit constraints before proceeding.
-- Multi-model collaboration surfaces blind spots and conflicting assumptions.
-- Every requirement must have Property-Based Testing (PBT) properties—focus on invariants.
+- Produce a plan with clear behavior, scope, actual dependencies, and verifiable acceptance criteria.
+- Resolve choices that change the result or authority; leave ordinary authorized technical choices to the executor.
+- Reuse valid analysis and request independent perspectives when they address an actual evidence gap.
+- Define relevant invariants and choose PBT when generated counterexamples provide useful coverage.
 
 **Guardrails**
 
-- Do not proceed to implementation until every ambiguity is resolved.
-- Multi-model collaboration is **mandatory**: use both {{BACKEND_PRIMARY}} and {{FRONTEND_PRIMARY}}.
-- If constraints cannot be fully specified, escalate to user or return to research phase.
+- Resolve ambiguities that affect behavior, scope, authority, or acceptance before handing work to implementation.
+- Choose direct work, independent analysis, and models from actual evidence needs; all model effort stays at max.
+  Preserve explicitly requested multi-model perspectives and user route choices.
+- Resolve local technical questions from code and documentation. Reuse current authorization across phase changes,
+  context recovery, and same-scope candidates.
+- For a new user decision, resolve its source task and follow `phase-guide.md § 3`, including the
+  `decision-request-v1` capability check and registration of the actual question, current basis, and changed boundary
+  in `decisionRequest`. Reopening `user_approval_required` alone provides no new decision basis.
 - Refer to `openspec/config.yaml` for project conventions.
 - **USER GUIDANCE RULE**: When suggesting next steps to the user, ALWAYS use CCG commands (`/ccg:spec-research`,
   `/ccg:spec-plan`, `/ccg:spec-impl`, `/ccg:spec-review`). NEVER suggest `/opsx:*` commands to the user. If OpenSpec CLI
   returns error messages referencing OPSX skills, translate them to CCG equivalents.
 - **TASKS FORMAT RULE**: When generating or modifying `tasks.md`, ALL tasks MUST use checkbox format (
   `- [ ] X.Y description`). Heading+bullet format will cause OpenSpec CLI to parse 0 tasks and block the workflow.
-- **PHASE BOUNDARY**: This phase ONLY generates OPSX artifacts (specs.md, design.md, tasks.md). Do NOT modify any source
-  code. Do NOT proceed to implementation. After artifacts are generated, STOP and inform the user: "Plan complete. Run
-  `/ccg:spec-impl` to start implementation."
+- **PHASE BOUNDARY**: This command produces planning artifacts and keeps product code unchanged. A planning-only
+  request ends with those artifacts and its actual acceptance result. When called as part of an already-authorized
+  end-to-end task, return this phase's result to its owner so the remaining authorized work can continue; the phase
+  result preserves the complete task goal.
 
 **Steps**
 
 1. **Select Change**
    - Run `openspec list --json` to display Active Changes.
-   - Confirm with user which change ID to refine.
+   - Reuse the current user-selected change ID when the request still belongs to it. Ask which ID to refine only when
+     the target remains unresolved, after resolving the source task and following `phase-guide.md § 3`.
    - Run `openspec status --change "<change_id>" --json` to review current state.
 
 2. **Resolve Persistent CCG Task and Authority**
@@ -39,9 +46,13 @@ description: '多模型分析 → 消除歧义 → 零决策可执行计划'
      WORKDIR=$(pwd)
      node ~/.claude/hooks/ccg/task-state.js resolve --root "$WORKDIR" --session-key "$CCG_SESSION_KEY"
      ```
-   - `CCG_SESSION_KEY` must come from the current Claude Code session. Continue only when that session's result is
-     `active`, `task.scope` identifies `OpenSpec change: <change_id>`, and `requirements.md` identifies
-     `openspec/changes/<change_id>/`. Do not infer a match from branch, task directory, or conversation history.
+   - `CCG_SESSION_KEY` must come from the current Claude Code session. Reuse an active matching task when the request
+     belongs to it. When a previous research-only task is complete or no matching active task exists, use `/ccg:go`'s
+     task protocol to create the current authorized planning task and link existing exact proposal sections. Preserve
+     another active task's ownership and use the existing interrupt/replace rules for a real focus change.
+   - Before continuing, require an `active` result whose `task.scope` identifies `OpenSpec change: <change_id>` and whose
+     requirements identify `openspec/changes/<change_id>/`. Use actual user scope and phase responsibility; never infer a
+     match from branch, task directory, or conversation history.
    - Run an authority snapshot before analysis:
      ```bash
      node ~/.claude/hooks/ccg/task-state.js snapshot --root "$WORKDIR" --mode authority \
@@ -54,42 +65,37 @@ description: '多模型分析 → 消除歧义 → 零决策可执行计划'
      the
      latest successful response and `--session-key "$CCG_SESSION_KEY"`.
 
-3. **Implementation Analysis (PARALLEL)**
-   - 当 `{{BACKEND_PRIMARY}}` 与 `{{FRONTEND_PRIMARY}}` 都是 Claude 时，在同一条消息中创建两个独立 Claude Code
-     Agent。后端 Agent 的 prompt 包含
-     `CCG_ROLE: research`，分析实现方案、技术风险、替代架构和边界条件；前端 Agent 的 prompt 也包含
-     `CCG_ROLE: research`，分析可维护性、扩展性和集成冲突。不得调用 codeagent-wrapper 或任何外部 CLI。
-   - 只有用户已将某条 primary route 明确配置为 Codex、Antigravity、Grok、Kimi Code 或 OpenCode 时，才按
-     `model-router.md` 为该条 route 调用 wrapper。primary route 为 Claude 时仍创建 Claude Code Agent。
-   - 两个 Agent 或外部 route 必须在同一条消息中启动。外部 route 返回 task ID 时使用 `TaskOutput` 等待；Claude Code
-     Agent 完成后由运行时通知，禁止轮询。
-   - 外部 frontend route 失败时最多重试 2 次，间隔 5 秒。外部 backend route 的结果必须等待；超时后继续轮询，禁止跳过。
+3. **Implementation Analysis**
+   - Reuse current code evidence and valid prior analysis. Delegate independent responsibilities only when they provide
+     useful parallel progress, material isolation, independent judgment, or a required environment.
+   - Choose models, tools, fresh/fork/resume, and useful coordination levels under `phase-guide.md § 6` and
+     `model-router.md`; keep all effort at max and inherit user limits and actual host capabilities.
+   - Native Claude routes use available host capabilities; configured external routes use the wrapper. Add a frontend
+     perspective for actual UI, layout, interaction, accessibility, or design questions, preserving explicit requests.
+   - Start independent ready work together. Wait through the real host notification mechanism, preserving failed,
+     unavailable, and unknown outcomes. Missing receipts or timeout require checking the original invocation before
+     retrying; original executors remain responsible for follow-up work when useful.
+   - Synthesize results against the current contract. Resolve ordinary technical choices directly and present concrete
+     user options only for decisions that materially change result, scope, or authority.
 
-   - Synthesize responses and present consolidated options to user.
+4. **Resolve Decision-Relevant Uncertainty**
+   - Review the proposal for unspecified behavior, authority, dependencies, and acceptance constraints.
+   - Reuse the current investigator and evidence. Seek another perspective for a specific independent judgment gap,
+     keeping the original owner responsible for consuming the result.
 
-4. **Uncertainty Elimination Audit**
-   - **{{BACKEND_PRIMARY}}**: "Review proposal for unspecified decision points. List each as: `[AMBIGUITY]` → `[REQUIRED
-CONSTRAINT]`"
-   - **{{FRONTEND_PRIMARY}}**: "Identify implicit assumptions. Specify: `[ASSUMPTION]` → `[EXPLICIT CONSTRAINT NEEDED]`
-     "
+   Record choices that determine behavior, shared interfaces, data handling, authority, or acceptance, with the evidence
+   and constraints supporting them. Resolve those choices before dependent work begins. The executor can adjust ordinary
+   implementation details within the authorized contract; specify parameters when the actual requirement needs them.
 
-   **Anti-Pattern Detection** (flag and reject):
-   - Information collection without decision boundaries
-   - Technical comparisons without selection criteria
-   - Deferred decisions marked "to be determined during implementation"
+   Resolve ordinary technical questions from source, documentation, and available evidence. Preserve existing approved
+   choices; register genuine unresolved decisions under `phase-guide.md § 3` before asking. A user-requested change to a
+   prior choice uses the new request in current requirements and the real earlier `callId` through `previousDecision`.
 
-   **Target Pattern** (required for approval):
-   - Explicit technology choices with parameters (e.g., "JWT with TTL=15min")
-   - Concrete algorithm selections with configs (e.g., "bcrypt cost=12")
-   - Precise behavioral rules (e.g., "Lock account 30min after 5 failed attempts")
-
-   Iterate with user until ALL ambiguities resolved.
-
-5. **PBT Property Extraction**
-   - **{{BACKEND_PRIMARY}}**: "Extract PBT properties. For each requirement: `[INVARIANT]` → `[FALSIFICATION STRATEGY]`
-     "
-   - **{{FRONTEND_PRIMARY}}**: "Define system properties: `[PROPERTY]` | `[DEFINITION]` | `[BOUNDARY CONDITIONS]` |
-     `[COUNTEREXAMPLE GENERATION]`"
+5. **Verification and Invariants**
+   - Map changed behavior and failure paths to existing coverage and actual evidence gaps. New unit-test files may be
+     zero; preserve explicit project and user acceptance requirements.
+   - For relevant invariants, define the property, boundary conditions, and falsification strategy. Choose PBT where
+     counterexample generation provides useful coverage, reusing existing test tools and fixtures.
 
    **Property Categories**:
    - **Commutativity/Associativity**: Order-independent operations
@@ -107,10 +113,9 @@ CONSTRAINT]`"
      ```markdown
      ## Planning Summary for OPSX
 
-     **Multi-Model Analysis Results**:
+     **Evidence and Analysis**:
 
-     - {{BACKEND_PRIMARY}} (Backend): `[Key findings and recommendations]`
-     - {{FRONTEND_PRIMARY}} (Frontend): `[Key findings and recommendations]`
+     - `[Actual source, relevant evidence, and applicable findings; list only perspectives actually used]`
      - Consolidated Approach: `[Selected implementation strategy]`
 
      **Resolved Constraints**:
@@ -138,11 +143,14 @@ CONSTRAINT]`"
    - **Note**: This is an internal call. If this step fails, guide the user to re-run `/ccg:spec-plan`.
    - Read the generated Markdown under `openspec/changes/<change_id>/`. Select unique exact headings whose complete
      sections define behavior, design constraints, task scope, exclusions, invariants, or acceptance criteria.
-   - Every selected file must already be tracked or staged. If any selected artifact is untracked, checkpoint the task
-     with gate `spec_artifacts_must_be_tracked`, list only those exact files, and use `AskUserQuestion` with these
-     choices:
+   - Every selected file must be tracked or staged before linking. Reuse existing tracking decisions; if current user
+     authorization explicitly covers staging these exact files, perform the authorized `git add -- <exact-files>` and
+     continue. When a tracking choice remains unresolved, checkpoint with gate `spec_artifacts_must_be_tracked` and
+     register the actual `decisionRequest` under `phase-guide.md § 3`. Name only the exact untracked files in the question
+     and `change`, quote the current contract as `basis`, and use `AskUserQuestion` with these choices:
      - `Stage listed artifacts` — tell the user to run `git add -- <exact-files>` and rerun `/ccg:spec-plan`
-     - `Keep untracked and stop` — leave the task open and stop The command must never run `git add` automatically.
+     - `Keep untracked and stop` — leave the task open and stop
+       Without staging authorization, the command must never run `git add` automatically.
    - Link every selected section with `link-spec`, literal project-relative path, exact heading, specific purpose, and
      roles `research`, `implement`, `review`, and `debug`. Use the task revision returned by one link in the next call.
      Do not link an entire file implicitly and do not scan a directory.
@@ -150,27 +158,28 @@ CONSTRAINT]`"
      exact
      section from the current change. Then checkpoint with gate `null`, phase `4-plan-complete`, and next action
      `Run /ccg:spec-impl for OpenSpec change <change_id>`.
-   - **STOP**: After artifacts are generated and linked, inform user: "Plan phase complete. Artifacts generated:
-     specs.md, design.md, tasks.md. Run `/ccg:spec-impl` to start implementation." Do NOT proceed to modify source
-     code.
+   - Return the planning artifacts and actual verification state. For a planning-only request, record Spec Evolution and
+     finish under `phase-guide.md § 10` when the actual goal and required acceptance are met, naming `/ccg:spec-impl` as
+     the implementation entry. For an existing end-to-end task, return control to its owner to continue
+     already-authorized work; product implementation remains outside this command's phase responsibility.
 
 7. **Context Checkpoint**
-   - Report current context usage.
-   - If approaching 80K tokens, suggest: "Run `/clear` and continue with `/ccg:spec-impl`"
+   - Save meaningful decisions, progress, next actions, and accurate evidence references through the controller.
+   - Before host context recovery, preserve the original work identity and restore its current complete contract.
 
 **Exit Criteria** A change is ready for implementation only when:
 
-- [ ] All multi-model analyses completed and synthesized
-- [ ] Zero ambiguities remain (verified by step 4 audit)
-- [ ] All PBT properties documented with falsification strategies
+- [ ] Necessary analysis and explicitly requested independent perspectives completed and synthesized
+- [ ] Behavior, scope, authority, dependencies, and acceptance decisions resolved
+- [ ] Necessary verification and relevant invariants documented with falsification strategies
 - [ ] Artifacts (specs, design, tasks) generated via OpenSpec skills
-- [ ] User has explicitly approved all decisions about constraints
+- [ ] Decisions requiring user approval are approved, reusing unchanged prior authorization
 
 **Reference**
 
 - Inspect change: `openspec status --change "<id>" --json`
 - List changes: `openspec list --json`
 - Search patterns: `rg -n "INVARIANT:|PROPERTY:" openspec/`
-- Use `AskUserQuestion` for ANY ambiguity—never assume
+- Use `AskUserQuestion` for specific missing decisions that materially change behavior, scope, authority, or acceptance
 
 <!-- CCG:SPEC:PLAN:END -->

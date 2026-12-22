@@ -4,15 +4,18 @@ description: '管理项目共享规范、当前会话备注和提交级决策历
 
 # Context - 项目上下文管理
 
-管理 `.context/` 中的团队知识和本地会话备注。此命令不创建、选择或修改持久任务；当前 session 的 active task 只由 task
-controller 和 `.ccg/sessions/` binding 决定。
+管理 `.context/` 中的团队规范、已登记来源和本地会话备注；来源正文按下文规则恢复，持久任务的创建、选择与修改仍通过 task controller，当前 session 的 active task 由 `.ccg/sessions/` binding 决定
+
+来源登记保存长期约束，任务记录保存本次目标与正式文档验收要求；用户当前指令和宿主权限决定执行范围，旧任务的一次性写入、发布或远端授权留在原任务中
 
 ## 存储边界
 
 | 路径                                               | 性质                             | 用途                                                                   |
-|----------------------------------------------------|----------------------------------|------------------------------------------------------------------------|
+| -------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------- |
 | `.ccg/state.json`、`.ccg/sessions/`、`.ccg/tasks/` | 当前 worktree 本地运行态，不提交 | state 身份、session task binding、任务契约、阶段、计划、进度、审查记录 |
 | `.context/current/`                                | 本地会话信息，不提交             | 当前分支的临时备注和提交前摘要                                         |
+| `.context/project.json`                            | 可选，Git 跟踪，团队共享         | 项目相对 Markdown 来源及其适用范围                                     |
+| `.context/current/project.json`                    | 可选，本机未跟踪，不提交         | 本机来源登记，包含明确授权的外部绝对 Markdown 路径                     |
 | `.context/prefs/`                                  | Git 跟踪，团队共享               | 编码规范和开发流程                                                     |
 | `.context/history/`                                | Git 跟踪，团队共享               | 已脱敏的提交级决策历史                                                 |
 | 项目文档、OpenSpec                                 | Git 跟踪，团队共享               | 成熟规范；持久任务通过 exact `path#section` 关联                       |
@@ -30,7 +33,7 @@ task。每个 session 只自动加载自己的 binding；独立 worktree 各自�
 ## 子命令
 
 | 子命令            | 说明                                    |
-|-------------------|-----------------------------------------|
+| ----------------- | --------------------------------------- |
 | `init`            | 初始化 `.context/` 目录和共享模板       |
 | `log <message>`   | 向当前分支的本地 `session.log` 追加备注 |
 | `show`            | 查看当前分支的本地备注                  |
@@ -168,6 +171,106 @@ If the project has `CLAUDE.md`, append the following block only when it is absen
 ```
 
 Report created, preserved, and skipped files separately.
+
+## 项目来源登记
+
+存在的 `.context/prefs/coding-style.md` 与 `.context/prefs/workflow.md` 默认直接读取正文；新任务、SessionStart、压缩恢复和任务转换都会取得当前适用内容，taskless 工作也能使用项目规则
+
+按需创建以下登记文件，`init` 保留已有内容，来源登记为可选配置；示例路径与章节替换为项目中实际存在的 Markdown
+
+共享 `.context/project.json`：
+
+```json
+{
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "id": "workflow-rules",
+      "kind": "rule",
+      "path": ".context/prefs/workflow.md",
+      "section": "Feature",
+      "purpose": "实施与审查使用的功能开发流程",
+      "roles": ["implement", "review"],
+      "domains": ["backend", "frontend"]
+    },
+    {
+      "id": "project-guide",
+      "kind": "reference",
+      "path": "docs/project-guide.md",
+      "section": "Configuration",
+      "purpose": "核对配置说明并维护正式使用文档"
+    }
+  ]
+}
+```
+
+本机 `.context/current/project.json`：
+
+```json
+{
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "id": "companion-guide",
+      "kind": "reference",
+      "path": "/path/to/companion/docs/guide.md",
+      "section": "Compatibility",
+      "purpose": "核对已授权的另一个本机仓库的兼容要求",
+      "external": true
+    }
+  ]
+}
+```
+
+| 字段       | 要求                                                            | 读取方式                                               |
+| ---------- | --------------------------------------------------------------- | ------------------------------------------------------ |
+| `id`       | 必填，匹配 `[a-z][a-z0-9-]{0,79}`，两个登记文件中的 ID 全部唯一 | 任务通过此 ID 选择来源                                 |
+| `kind`     | 必填，`rule` 或 `reference`                                     | `rule` 自动按适用范围读取；`reference` 先提供索引      |
+| `path`     | 必填，Markdown 路径                                             | 相对路径以当前 worktree 为根；外部绝对路径仅放本机登记 |
+| `section`  | 可选，fenced code block 外唯一、精确的 heading 文本             | 指定后读取完整章节，省略时读取全文                     |
+| `purpose`  | 必填，说明使用该来源的目的                                      | 与正文或索引一起提供                                   |
+| `roles`    | 可选，`research`、`implement`、`review`、`debug` 数组           | 省略或空数组适用于全部角色                             |
+| `domains`  | 可选，任务 `domain` 的精确值数组                                | 限定 `rule` 自动应用的领域，省略或空数组适用于全部领域 |
+| `external` | 外部绝对路径必须为 `true`                                       | 仅允许 `.context/current/project.json` 登记            |
+
+同一路径显式登记后，默认 prefs 全文读取由登记的章节与适用范围替代；上例中的 workflow 规则仅自动应用于 backend／frontend 的 implement／review 角色
+
+外部来源使用前，控制器验证本机登记未被 Git tracked 或 staged；通过 `link-spec` 关联的规范仍遵守当前 worktree 的 tracked／staged 限制，跨仓及本机外部正文使用上述显式登记
+
+只读取登记目标，文内链接和相邻目录保持原状；未知字段、重复 ID、符号链接、无效路径或本次必需正文缺失会返回诊断，修正来源后再派发
+
+每份登记最多 64 KiB，源 Markdown 扫描最多 4 MiB，每个必需正文最多 8 KiB，并计入现有总上下文预算；正文超限时登记精确章节，必需上下文恢复完整后再派发
+
+## 任务选择与正式文档目标
+
+`reference` 需要由任务的 `contextRefs` 明确选择后读取正文；在 `start.task` 中设置以下可选字段，或通过任务层 `checkpoint` 更新，省略字段保留现有值
+
+```json
+{
+  "contextRefs": ["project-guide"],
+  "documentUpdates": [
+    {
+      "source": "project-guide",
+      "section": "Configuration",
+      "expectation": "记录本次配置项的名称、默认值和验证方法",
+      "mode": "update",
+      "requiredText": ["request_timeout_ms"]
+    }
+  ]
+}
+```
+
+contextRefs 与 documentUpdates 至少需要 task schema 2，已有 interactionMode 或 contract 时保留 schema 3 或 4；未使用新字段的旧任务保持 schema 1，写入前用 `list.capabilities` 核对 `project-context-v1`，全部参与写入的控制器均使用支持所用能力的版本
+
+完整目标与逐项验收使用可选版本化 contract，能力与旧任务启用规则见[版本化任务合同](~/.claude/.ccg/engine/phase-guide.md#版本化任务合同)，技术步骤继续使用现有计划和进度
+
+`documentUpdates` 在正式文件修改前登记，控制器保存目标章节的 `baseline` 和来源路径 `baselineSource`；每项使用 `path` 或已登记的 `source`，两者选一，`section` 和 `expectation` 必填，`mode` 默认 `update`，只读任务使用 `review`
+
+`requiredText` 是可选的字面文本数组，检查章节是否包含每项文本；执行者仍需阅读全文，核对 `expectation` 的实际内容，临时评审稿和任务产物单独保留，正式维护以登记文件和章节为准
+
+完成时先使用只读 `inspect-documents` 取得当前章节、`version` 和 `satisfied`，再向 `finish` 提交覆盖全部目标的 `documentEvidence`；完整请求与 outcome 规则见[阶段指南的完成与取消](~/.claude/.ccg/engine/phase-guide.md#10-完成与取消)
+
+正文通过 Agent prompt、wrapper quoted heredoc 和 Codex Hook 消费；Workflow 脚本需把 `args.ccgContext.prompt` 放入每次实际 `agent()` prompt，示例见[Team Dispatch](~/.claude/.ccg/engine/phase-guide.md#6-team-dispatch)
 
 ## log
 

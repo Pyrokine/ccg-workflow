@@ -22,7 +22,7 @@ skills/
 │   ├── gen-docs/          # README.md & DESIGN.md generator
 │   └── lib/               # Shared utilities
 ├── orchestration/    # Multi-agent coordination
-│   └── multi-agent/       # Ant colony-inspired coordination
+│   └── multi-agent/       # Responsibility-based coordination
 ├── run_skill.js      # Unified skill runner
 └── SKILL.md          # This file
 ```
@@ -57,6 +57,9 @@ edits.
 | `/ccg:verify-quality`  | Code changes >30 lines / complex modules / refactoring      | Code quality metrics checking                 |
 | `/ccg:gen-docs`        | New module created                                          | README.md & DESIGN.md skeleton generator      |
 
+The table lists CCG commands. In native Skills mode, use the entries enabled for this project, such as
+`/ccg-gen-docs` and `/ccg-verify-module`.
+
 Language checks use the target project's ESLint and TypeScript, Ruff, clang-tidy, Go vet, or Cargo/Clippy. Native file
 inventories determine coverage; platform or cfg exclusions remain incomplete. Go and Rust run offline and require
 existing
@@ -66,6 +69,11 @@ report
 explains why and the check uses its temporary cache path. Rust uses temporary build output; each Go or Rust check group
 keeps its 120 s budget. C/C++ security rules cover credentials, dynamic shell commands, and unbounded input. Related
 documentation is checked in the selected Git mode even when it is outside the requested source paths.
+
+For repeated language checks, `--evidence <file>` saves machine results for reuse against the same inputs, tools,
+configuration, arguments, and coverage. Declare external inputs with repeatable `--evidence-input` and `--evidence-env`.
+Failed results stay failed; unavailable or changed inputs require the affected check to execute again. See the
+[quality-check options and evidence contract](tools/verify-quality/SKILL.md).
 
 ### Auto-trigger Rules
 
@@ -78,13 +86,15 @@ Refactoring:    refactor → /ccg:verify-change → /ccg:verify-quality → /ccg
 
 ### Running Skills
 
+For a plugin install, use the `run_skill.js` next to this file. The examples use the legacy installer path.
+
 ```bash
 # Unified runner
 node ~/.claude/skills/ccg/run_skill.js <skill-name> [args...]
 
 # Examples
 node ~/.claude/skills/ccg/run_skill.js verify-security ./src
-node ~/.claude/skills/ccg/run_skill.js verify-quality ./src -v
+node ~/.claude/skills/ccg/run_skill.js verify-quality ./src --language-checks --evidence .ccg/quality-evidence.json -v
 node ~/.claude/skills/ccg/run_skill.js verify-change --mode staged
 node ~/.claude/skills/ccg/run_skill.js verify-change src --mode committed --base v1 --target-ref v2
 node ~/.claude/skills/ccg/run_skill.js verify-module ./my-module
@@ -95,23 +105,19 @@ node ~/.claude/skills/ccg/run_skill.js gen-docs ./new-module --force
 
 ## Multi-Agent Orchestration
 
-| Skill         | Trigger                                 | Description                                  |
-| ------------- | --------------------------------------- | -------------------------------------------- |
-| `multi-agent` | TeamCreate, parallel tasks, multi-agent | Ant colony-inspired multi-agent coordination |
+| Skill         | Trigger                                 | Description                                          |
+| ------------- | --------------------------------------- | ---------------------------------------------------- |
+| `multi-agent` | TeamCreate, parallel tasks, multi-agent | Task ownership, communication, and result acceptance |
 
-The main session is the default executor. Delegate only for independent work with a clear benefit, material or tool
-isolation, high-risk independent verification, or a user request. File count alone does not require delegation. Set
-scope,
-total agents, maximum depth, budget, stop condition, deduplication key, and output format before dispatch; ordinary
-subagents remain leaves.
+The main session is the default executor. Delegate independent responsibilities when parallel progress, material or tool
+isolation, or independent judgment provides a benefit. Select the model and fresh, fork, or resume context for the work;
+reasoning effort stays at max. CCG adds no default Agent count, token, duration, or depth limit. User-defined limits and
+the host's actual capabilities continue to apply.
 
-Provides:
-
-- Agent role system (Lead/Scout/Worker/Soldier/Drone)
-- Pheromone-based indirect communication
-- File ownership locking & conflict avoidance
-- Adaptive concurrency control
-- TeamCreate vs single-agent decision tree
+Define the goal, inputs, write ownership, dependencies, acceptance, stop and recovery conditions, and result consumer
+before dispatch. Background workers maintain their assigned progress and artifacts, retain source-task ownership across
+foreground changes, and continue through questions and repairs under the existing authorization. See the
+[multi-agent coordination guide](orchestration/multi-agent/SKILL.md).
 
 ---
 

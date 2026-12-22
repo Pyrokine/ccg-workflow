@@ -20,7 +20,7 @@ import {
 } from './task-state-fixtures'
 
 describe('default OpenSpec task authority', () => {
-  it('labels wrapper roles and connects every phase to the shared task controller', () => {
+  it('chooses complete responsibilities and connects every phase to the shared task controller', () => {
     const research = readFileSync(join(packageRoot, 'templates', 'commands', 'spec-research.md'), 'utf-8')
     const plan = readFileSync(join(packageRoot, 'templates', 'commands', 'spec-plan.md'), 'utf-8').replace(
       /\\\r?\n\s*/g,
@@ -28,9 +28,13 @@ describe('default OpenSpec task authority', () => {
     )
     const implementation = readFileSync(join(packageRoot, 'templates', 'commands', 'spec-impl.md'), 'utf-8')
 
-    expect(research.match(/CCG_ROLE: research/g)).toHaveLength(2)
-    expect(plan.match(/CCG_ROLE: research/g)).toHaveLength(2)
-    expect(implementation).toContain('CCG_ROLE: implement')
+    expect(research).toContain('complete independent responsibilities')
+    expect(plan).toContain('preserving explicit requests')
+    expect(implementation).toContain('source task/work/run identity')
+    for (const command of [research, plan, implementation]) {
+      expect(command).toContain('max')
+      expect(command).toContain('phase-guide.md § 6')
+    }
     for (const command of [research, plan, implementation]) {
       expect(command).toContain('task-state.js resolve')
       expect(command).toContain('--session-key "$CCG_SESSION_KEY"')
@@ -171,7 +175,11 @@ describe('skill router Hook', () => {
 
     for (const sourceFile of sourceFiles) {
       const source = readFileSync(sourceFile, 'utf-8')
-      expect(source).toMatch(/用户明确请求|用户已将.*明确配置|user explicitly requests/i)
+      const explicitReview = /用户明确请求|用户已将.*明确配置|user explicitly requests|when explicitly requested/i
+      if (!explicitReview.test(source)) {
+        expect(source, sourceFile).toContain('model-router.md')
+        expect(source, sourceFile).not.toMatch(/--claude-model\s+\{\{REVIEW_/)
+      }
     }
   })
 
@@ -179,7 +187,7 @@ describe('skill router Hook', () => {
     for (const sourceFile of ['templates/engine/phase-guide.md', 'templates/commands/go.md']) {
       const source = readFileSync(join(packageRoot, sourceFile), 'utf-8')
       expect(source).toContain('Workflow')
-      expect(source).toContain('实际 schema')
+      expect(source).toMatch(/实际 schema|phase-guide\.md § 6/)
       expect(source).toMatch(/只读规划.*主会话/)
       expect(source).toMatch(/角色.*权限.*绑定检查/)
       expect(source).toContain('resumedTaskId')

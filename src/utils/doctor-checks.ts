@@ -2,7 +2,7 @@ import fs from 'fs-extra'
 import { homedir } from 'node:os'
 import { join } from 'pathe'
 import { parse } from 'smol-toml'
-import { version } from '../../package.json'
+import { engines, version } from '../../package.json'
 import type { DoctorCheck, DoctorDependencies, DoctorReport, RecordValue } from './doctor-common'
 import { check, readText, record } from './doctor-common'
 import { claudeChecks, codexChecks, modeChecks } from './doctor-hosts'
@@ -23,13 +23,22 @@ export { readCodexModeStatus } from './doctor-hosts'
 export { executeVersion, readTaskStatus } from './doctor-runtime'
 
 function supportsCurrentNode(version: string): boolean {
-  const match = version.match(/^v(?<major>\d+)\.(?<minor>\d+)\./)
-  if (!match) {
+  const current = version
+    .trim()
+    .replace(/^v/, '')
+    .replace(/\+[\da-z-]+(?:\.[\da-z-]+)*$/i, '')
+  if (!/^[1-9]\d*(?:\.(?:0|[1-9]\d*)){2}$/.test(current)) {
     return false
   }
-  const major = Number(match[1])
-  const minor = Number(match[2])
-  return (major === 22 && minor >= 13) || major > 24 || (major === 24 && minor >= 19)
+  return engines.node.split('||').some((range) => {
+    const match = /^(?<operator>\^|>=)(?<minimum>[1-9]\d*(?:\.\d+){0,2})$/.exec(range.trim())
+    if (!match) {
+      return false
+    }
+    const [, operator, minimum] = match
+    const sameMajor = current.split('.')[0] === minimum.split('.')[0]
+    return (operator === '>=' || sameMajor) && compareVersions(current, minimum) >= 0
+  })
 }
 
 async function readConfiguration(path: string): Promise<{ config: RecordValue; result: DoctorCheck }> {
@@ -226,7 +235,7 @@ function doctorEnvironment(deps: DoctorDependencies) {
     configPath: deps.configPath || join(installDir, '.ccg', 'config.toml'),
     platform: deps.platform || process.platform,
     exec: deps.exec || executeVersion,
-    nodeVersion: deps.nodeVersion || process.version,
+    nodeVersion: deps.nodeVersion ?? process.version,
   }
 }
 type DoctorEnvironment = ReturnType<typeof doctorEnvironment>
@@ -259,7 +268,7 @@ function initialChecks(nodeVersion: string, result: DoctorCheck, mode: DoctorRep
       'Node.js',
       supportsCurrentNode(nodeVersion) ? 'pass' : 'fail',
       nodeVersion,
-      'Install Node.js ^22.13.0 or >=24.19.0.'
+      `Install Node.js ${engines.node}.`
     ),
     result,
     check(

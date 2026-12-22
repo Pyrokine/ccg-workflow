@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'pathe'
 import { stringify } from 'smol-toml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { engines } from '../../../package.json'
 import type { DoctorDependencies } from '../../utils/doctor-checks'
 import { collectDoctorReport } from '../../utils/doctor-checks'
 import { TASK_STATE_RUNTIME_FILES } from '../../utils/installer-data'
@@ -27,6 +28,9 @@ const hookEvents = {
   PreToolUse: ['subagent-context.js'],
   PostToolUse: ['workflow-state.js'],
   PostToolUseFailure: ['workflow-state.js'],
+  SubagentStart: ['workflow-state.js'],
+  SubagentStop: ['workflow-state.js'],
+  Stop: ['workflow-state.js'],
 }
 function deps(extra: DoctorDependencies = {}): DoctorDependencies {
   return { home, root: join(home, 'project'), nodeVersion: 'v22.13.0', platform: 'darwin', exec, ...extra }
@@ -148,10 +152,18 @@ describe('CCG doctor inventory', () => {
     ['v23.0.0', 'fail'],
     ['v24.18.0', 'fail'],
     ['v24.19.0', 'pass'],
+    ['24.19.0', 'pass'],
+    ['v24.19.0+build.1', 'pass'],
+    ['v24.19.0-rc.1', 'fail'],
+    ['v24.19.bogus', 'fail'],
+    ['', 'fail'],
     ['v25.0.0', 'pass'],
   ])('uses the package Node gate for %s', async (nodeVersion, expected) => {
     const report = await collectDoctorReport(deps({ nodeVersion }))
-    expect(report.checks.find((c) => c.id === 'runtime.node')?.status).toBe(expected)
+    expect(report.checks.find((c) => c.id === 'runtime.node')).toMatchObject({
+      status: expected,
+      remediation: expected === 'pass' ? null : `Install Node.js ${engines.node}.`,
+    })
   })
   it('does not treat unrelated Codex AGENTS.md or a non-version marker as installed', async () => {
     await fs.outputFile(join(home, '.codex', 'AGENTS.md'), '# User rules')
@@ -267,7 +279,24 @@ describe('CCG doctor inventory', () => {
     }
   )
 
-  it('requires all six named scripts and all six handlers across five events', async () => {
+  it('reports outdated CCG timeouts without counting unrelated user hooks', async () => {
+    await config()
+    await claudeInstall()
+    const path = join(home, '.claude', 'settings.json')
+    const settings = await fs.readJson(path)
+    const handlers = settings.hooks.SessionStart[0].hooks
+    handlers.push({ type: 'command', command: 'node user.js', timeout: 15000 })
+    handlers[0].timeout = 15000
+    await fs.writeJson(path, settings)
+    const registration = async () =>
+      (await collectDoctorReport(deps())).checks.find((item) => item.id === 'claude.hook-registration')
+    expect(await registration()).toMatchObject({ status: 'warn', remediation: expect.stringContaining('ccg update') })
+    handlers[0].timeout = 15
+    await fs.writeJson(path, settings)
+    expect((await registration())?.status).toBe('pass')
+  })
+
+  it('requires every controller module and native lifecycle handler', async () => {
     await config()
     await claudeInstall()
     await fs.remove(join(home, '.claude', 'hooks', 'ccg', 'task-utils.js'))
@@ -277,13 +306,22 @@ describe('CCG doctor inventory', () => {
       status: 'fail',
       detail: `${hookFiles.length - 1}/${hookFiles.length} scripts; missing: task-utils.js`,
     })
-    await fs.outputJSON(join(home, '.claude', 'settings.json'), {
+    const settingsPath = join(home, '.claude', 'settings.json')
+    const settings = await fs.readJson(settingsPath)
+    delete settings.hooks.SubagentStop
+    await fs.writeJson(settingsPath, settings)
+    const partial = await collectDoctorReport(deps())
+    expect(partial.checks.find((c) => c.id === 'claude.hook-registration')).toMatchObject({
+      status: 'fail',
+      detail: '8/9 handlers across 7/8 events in settings.json',
+    })
+    await fs.outputJSON(settingsPath, {
       hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node /wrong/hooks/ccg/skill-router.js' }] }] },
     })
     const invalid = await collectDoctorReport(deps())
     expect(invalid.checks.find((c) => c.id === 'claude.hook-registration')).toMatchObject({
       status: 'fail',
-      detail: '0/6 handlers across 0/5 events in settings.json',
+      detail: '0/9 handlers across 0/8 events in settings.json',
     })
   })
 

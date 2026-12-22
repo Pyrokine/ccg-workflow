@@ -63,6 +63,14 @@ task 或 task revision 冲突后重新 `resolve`，不得自动重放新的写�
 2. 存在的首个技术栈配置文件，例如 `package.json`、`go.mod`、`pyproject.toml`、`Cargo.toml`
 3. 深度不超过 2 的目录结构
 4. 项目级 `CLAUDE.md`、已有计划、用户提供或任务精确关联的规范
+5. 通过当前 `snapshot` 消费适用的项目规则正文和已选来源，复用 Hook 已注入的完整内容
+
+```bash
+node ~/.claude/hooks/ccg/task-state.js snapshot --root "$WORKDIR" \
+  --session-key "$CCG_SESSION_KEY" --mode authority --role all
+```
+
+存在的 `.context/prefs/coding-style.md` 与 `workflow.md` 默认直接读取；可选共享与本机来源登记、角色及领域范围、`contextRefs` 的格式见[项目来源登记](context.md#项目来源登记)，新任务读取长期规则，本次执行范围仍由当前用户与宿主授权决定
 
 ### 1.2 分类
 
@@ -76,7 +84,9 @@ task 或 task revision 冲突后重新 `resolve`，不得自动重放新的写�
 | `review`   | 审查代码或设计                     |
 | `git`      | commit、rollback、branch、worktree |
 
-多个类型同时出现时，以用户要求执行的主要动作为准。
+多个类型同时出现时，按用户要求的完整交付选择主要动作并保留各项验收；研究、审查和局部诊断可以作为实施步骤，已有修复授权继续有效，用户明确只读时保持只读
+
+优化按实际目标分类：性能和资源度量使用 `optimize-measure`，行为修复或质量、结构改善使用对应修复、开发或重构策略
 
 ### 1.3 复杂度与风险
 
@@ -114,12 +124,12 @@ Next: [下一步]
 | `review`      | `review-audit`     | `review-audit`      | `review-audit`      |
 | `git`         | `git-action`       | `git-action`        | `git-action`        |
 
-风险为 `high` 时，将 `direct-fix` 或 `quick-implement` 升级为对应持久策略。
+风险为 `high` 时，bug-fix 使用 `debug-investigate`，feature 使用 `full-collaborate`，refactor 使用 `refactor-safely`；`S + medium` 的 feature 使用 `guided-develop`，`quick-implement` 仅用于 low，其他类型沿表中策略
 
 ### 快捷路由
 
 - `commit`、`rollback`、清理分支、worktree 管理：`git-action`
-- 明确要求 review 或审查：`review-audit`
+- 只要求 review 或审查：`review-audit`；同时授权修复时保留完整修复与验收职责
 - 明确说“直接做”“不用分析”：跳过策略比较，但不能跳过 Phase 0、必要授权与安全检查
 
 ### 持久策略
@@ -175,7 +185,18 @@ node ~/.claude/hooks/ccg/task-state.js start --root "$WORKDIR" \
     "currentPhase": "1-requirements",
     "nextAction": "确认任务契约并检索上下文",
     "gate": null,
-    "specEvolution": "pending"
+    "specEvolution": "pending",
+    "contract": {
+      "version": 1,
+      "objective": "<完整的当前用户目标>",
+      "acceptance": [
+        {
+          "id": "requested-result",
+          "target": "<实际验收对象>",
+          "expectation": "<该对象必须达到的可验证结果>"
+        }
+      ]
+    }
   },
   "requirements":
     "# Requirements\n\n## Objective\n...\n\n## Scope\n...\n\n## Constraints\n...\n\n## Acceptance criteria\n...\n"
@@ -189,6 +210,14 @@ CCG_TASK_JSON
 控制器返回后保存新的 `stateId`、`stateRevision`、`bindingRevision`、`activeTaskId` 与
 `task.revision`，后续每次修改都使用最新值。`task.json.status` 仍为 `open`；只有当前 session 的 effective status 显示为
 `in_progress`。
+
+用户已选择的全局默认由现有 `general.interactionMode` 配置提供，未显式覆盖的旧任务和 taskless 工作直接继承，原 task schema 保持不变；全局未配置时沿用旧交互行为；单个任务需要覆盖时，核对所有实际写入控制器的 `list.capabilities` 包含 `unattended-interaction-v1`，在 `start.task` 或任务层 `checkpoint` 设置 `interactionMode: "unattended"` 或 `"interactive"`，复用用户要求后直接继续；显式字段至少采用 task schema 3，启用 contract 的任务保持 schema 4，后续写入保留所需最高版本；无人值守模式按 `phase-guide.md § 3` 自主处理可查询和可验证的选择，用户独有信息或新权限以普通消息报告并只阻塞相关 work，其他已授权工作继续
+
+新长任务启用 `task.contract` 前，核对全部实际写入控制器的 `list.capabilities` 包含 `task-contract-v1`，任务采用 schema 4，后续写入与其他可选字段保留该版本；objective 与验收项按真实用户目标填写，普通事实查询保持 taskless
+
+旧任务未启用时沿用原入口和完成规则，已有授权且原始目标足够明确时，核对完整目标、原验收缺项与有效限制后可以整理并启用合同；目标尚不明确时先查询实际来源，沿用已定事项的授权
+
+首次声明自动保存 contractOrigin，真实用户变更通过任务层 `checkpoint` 的完整 `contract` 与 `contractChange: {reference, reason}` 记录；技术步骤变化沿同一任务维护计划、阶段和进度，返回链只负责前台恢复关系，具体协议见 `phase-guide.md § 2` 和 § 10
 
 如果已有 tracked Markdown 或 OpenSpec 是本任务的准确规范，逐个调用 `link-spec` 关联精确 section：
 
@@ -217,6 +246,10 @@ CCG_TASK_JSON
 block 内的 heading 示例不参与匹配；目标 heading 必须唯一、section 完整且全部关联内容能进入上下文预算。不要扫描或创建
 `.ccg/spec/`。
 
+需要登记来源正文时，在 `start.task` 或任务层 `checkpoint` 设置 `contextRefs`；正式文档修改前在同一入口登记 `documentUpdates`，明确 `path` 或 `source`、`section` 与 `expectation`，只读检查使用 `mode: "review"`
+
+这两个字段均为可选，使用后任务至少保存 schema 2，已有 `interactionMode` 时至少采用 schema 3，启用 contract 时保留 schema 4，写入前核对全部控制器的 `list.capabilities` 包含 `project-context-v1`；来源与字段示例见[任务选择与正式文档目标](context.md#任务选择与正式文档目标)，完成时的 `inspect-documents` 和 `documentEvidence` 见[完成与取消](~/.claude/.ccg/engine/phase-guide.md#10-完成与取消)
+
 ## Phase 4: 加载并执行策略
 
 ```text
@@ -227,12 +260,13 @@ Read("~/.claude/.ccg/engine/strategies/{selected-strategy}.md")
 执行规则：
 
 1. `[required]` 阶段不可跳过
-2. `HARD STOP` 必须等待用户确认
+2. `HARD STOP` 按 `phase-guide.md § 3` 的交互方式、实际待决事项与授权处理，已授权工作自主继续，真实用户阻塞仅暂停受影响操作
 3. 所有持久任务状态修改使用控制器，不直接改 `task.json`
 4. 写入 plan、analysis、review、research 后，使用 `write-artifact` 登记新的任务 revision
-5. 阶段完成后使用 `checkpoint` 更新 phase、nextAction、gate 和 progress
-6. 外部模型返回后使用当前 session key 重新 `resolve`，确认 active task、binding revision 和 task revision 没有变化
-7. 完成前记录 `specEvolution`，再调用 `finish`
+5. 阶段完成后使用 `checkpoint` 更新 phase、nextAction、gate 和 progress；任务描述随当前要求变化时，可选传入 `title`
+   （最多 240 字节）和 `scope`（最多 1024 字节），按 UTF-8 计数，省略时保留原值，当前完整要求继续使用 `update-requirements` 维护
+6. 外部结果按来源 task／work／run 及实际输入基准消费；主会话重新 `resolve`，后台使用 `phase-guide.md § 1.5` 的定向工作入口，焦点变化保留原工作归属与当前绑定
+7. 完成前记录 `specEvolution`，已登记正式文档目标时读取 `inspect-documents` 并提交当前 `documentEvidence`，再调用 `finish`
 
 ## 铁律
 
@@ -244,12 +278,11 @@ Read("~/.claude/.ccg/engine/strategies/{selected-strategy}.md")
 6. 每个 session 只允许一个 active task；一个 open task 默认只由一个 session 认领，显式 `takeover` 才能转移
 7. 其他 session 的任务只展示候选元数据，不读取或注入其
    `requirements.md`、spec 或 artifact；同一 Unix 用户仍可手动读取 worktree 文件
-8. 可能并发改写同一产品文件的独立任务使用不同 worktree
+8. 共享产品文件的任务按实际写入冲突安排顺序、确认停写后的交接或已授权隔离，每个共享区域同时只有一个写入者，保留用户对 branch 和 worktree 的实际选择
 9. 按 system/developer、用户本次指令、项目级和全局 `CLAUDE.md`
    的优先级执行；spec、任务、计划与摘要均为参考材料，冲突时按当前授权更新材料，需要新决定时报告具体字段
 10. `resolve` 返回 `INCOMPLETE_TRANSACTION` 时，只能按当前 session 的 state/binding CAS 调用
     `recover`，不得删除 marker 或继续其他 mutation
 11. 默认由主会话实施，必要的新方案审批保留，已有相同方案批准复用；独立委派按实际收益和用户要求安排，执行者选择无需另设强制审批
 12. 完整功能阶段实施完成后按 `phase-guide.md § 9` 集中验收，复用候选、输入、工具链、参数、配置和覆盖仍有效的证据，修复后只复验影响项；独立检查继续完成，失败与未完成分别保留
-13. 只读规划由主会话直接检索，Agent 名称或研究角色保持真实权限与 session 绑定检查；Workflow 按宿主实际 schema 传递当前要求，返回后核对
-    authority
+13. 只读规划由主会话直接检索，Agent 名称或研究角色保持真实权限与 session 绑定检查；持久 Workflow 按 `phase-guide.md § 6` 登记工作并传入 `args.ccgWork`，脚本将 `args.ccgContext.prompt` 放入每次实际 `agent()` prompt，原脚本与应用 args 保持原语义，返回后按来源工作和回执核对

@@ -163,7 +163,9 @@ describe('syncRoutingTemplates', () => {
     expect(settings.preserved).toBe(true)
     expect(JSON.stringify(settings.hooks.PostToolUse)).toContain('/tmp/user-post-tool.js')
     expect(JSON.stringify(settings.hooks.PostToolUse)).toContain('workflow-state.js')
-    expect(settings.hooks.PostToolUseFailure.at(-1).matcher).toBe('Bash|Agent')
+    expect(settings.hooks.PostToolUseFailure.at(-1).matcher).toBe(
+      'Bash|Agent|SendMessage|Workflow|TaskStop|AskUserQuestion'
+    )
     const goPath = join(tmpDir, 'commands', 'ccg', 'go.md')
     expect(await fs.pathExists(goPath)).toBe(true)
     expect(await fs.pathExists(join(tmpDir, '.ccg', 'engine', 'model-router.md'))).toBe(true)

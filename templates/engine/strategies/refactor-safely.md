@@ -4,7 +4,7 @@
 
 ## 适用条件
 
-- 复杂度 M 或以上
+- 复杂度 M 或以上，或 S + high 的重构任务
 - 用户要求重构、整理或简化
 - 需要可核实的行为基线和验收证据
 
@@ -14,7 +14,7 @@
 
 `[phase-state:2-baseline]` 当前阶段：建立基线 Gate: 代码已理解 Next: 使用有效证据确定基线 `[/phase-state:2-baseline]`
 
-`[phase-state:3-plan]` 当前阶段：规划重构 Gate: 基线已记录 Next: 必要审批后实施，复用已有批准 `[/phase-state:3-plan]`
+`[phase-state:3-plan]` 当前阶段：规划重构 Gate: 基线已记录 Next: 保存计划并复用已有授权，实际未决事项按协议请求决定 `[/phase-state:3-plan]`
 
 `[phase-state:4-execute]` 当前阶段：实施 Gate: 方案已获授权 Next: 完成功能阶段后集中验收 `[/phase-state:4-execute]`
 
@@ -35,10 +35,15 @@
 
 ### Phase 3: 规划
 
+规划入口与 YOLO 下的审批条件遵循 `phase-guide.md § 3`
+
 计划按行为和依赖组织实施步骤，列出不变量、接口影响及对应验证；使用 `write-artifact` 保存 `plan.md`
 
-复杂方案、公共接口变化或未决选择需要审批，设置 `gate: user_approval_required` 并等待确认；已有相同方案批准且约束未变时直接复用，保持
-Gate 为 `null`，进入 `4-execute`
+当前授权覆盖方案、范围和限制，且没有需要用户决定的事项时，Gate 保持为 `null`，直接进入 `4-execute`；阶段或同范围候选变化继续复用授权
+
+需要审批且尚未获准的方案、真实新增范围、授权缺口或影响结果的未决选择，按 `phase-guide.md § 3` 通过 `checkpoint` 记录 `3-plan`、实际待决项 `decisionRequest` 和 `gate: user_approval_required`，等待该事项的用户决定；单独重设 Gate 不构成新的提问依据
+
+按完整实际回答更新 requirements，保留附加限制，清除已答项并保留其余待决项；所需决定已明确后进入实施
 
 独立架构审查有具体收益或用户要求时，再读取 `~/.claude/.ccg/engine/model-router.md`；用户明确请求外部审查时才调用对应
 profile

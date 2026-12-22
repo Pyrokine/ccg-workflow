@@ -36,58 +36,41 @@ Gemini CLI 已禁用：2026-06-18 后 consumer OAuth 请求不再处理。不要
 - 用户明确请求 GPT、Grok、双模型审查或 `/ccg:spec-review` 时调用外部 profile
 - 第 3 节的新会话与复用会话模板不用于前端或后端工作
 
-## 2. 按阶段选择模型
+## 2. 模型、角色与执行方式分别选择
 
-### 分析/研究阶段
+实际执行 Agent 按职责难度、可用能力、已有历史、缓存有效性与返工成本选择模型、工具、fresh／fork／resume 和层级，所有模型档位保持 max；不另派路由 Agent，不按角色固定 haiku、sonnet 或其他型号
 
-| 任务领域  | 推荐模型                                                           | 角色提示词              |
-| --------- | ------------------------------------------------------------------ | ----------------------- |
-| 后端/架构 | backend 模型                                                       | `$BACKEND/analyzer.md`  |
-| 前端/UI   | frontend 模型                                                      | `$FRONTEND/analyzer.md` |
-| 全栈      | backend 模型，涉及前端、布局、界面、页面设计时再调用 frontend 模型 | 对应 analyzer           |
-| 安全      | backend 模型                                                       | `$BACKEND/analyzer.md`  |
+frontend／backend 路由表示用户配置的候选和首选，Codex、Antigravity 等后端可承担与能力相符的完整职责；模型选择保持用户明确的配置与实际宿主能力，角色文件描述当前工作所需视角
 
-### 规划阶段
+角色中的只读或写入要求限定当前职责，实际工具、sandbox 和 Hook 覆盖由宿主决定；规划按调用方格式交付设计与步骤，实施使用 Builder 的完整职责，角色文字本身不授予额外权限
 
-| 任务领域   | 推荐模型                                                           | 角色提示词               |
-| ---------- | ------------------------------------------------------------------ | ------------------------ |
-| 架构设计   | backend 模型                                                       | `$BACKEND/architect.md`  |
-| UI/UX 设计 | frontend 模型                                                      | `$FRONTEND/architect.md` |
-| 全栈       | backend 模型，涉及前端、布局、界面、页面设计时再调用 frontend 模型 | 对应 architect           |
+| 工作职责       | 角色文件                             | 选择依据                       |
+| -------------- | ------------------------------------ | ------------------------------ |
+| 调查与证据分析 | `$MODEL/analyzer.md`                 | 实际问题、调用关系与输入       |
+| 设计与规划     | `$MODEL/architect.md`                | 需要解决的接口、结构或方案问题 |
+| 调试与优化     | `$MODEL/debugger.md`、`optimizer.md` | 已有证据、复现条件与优化目标   |
+| 实施与持续修复 | `$MODEL/builder.md`                  | 写入归属、完整结果与必要验证   |
+| 测试或审查     | `$MODEL/tester.md`、`reviewer.md`    | 行为风险、已有覆盖与证据缺口   |
 
-### 审查阶段
+### 审查
 
-- 默认由主会话审查完整 diff、相关文件和验收规则；独立复核有具体收益或用户要求时，按既定范围与预算安排
-- 用户明确请求 GPT、Grok、双模型审查或 `/ccg:spec-review` 时，按 `review.profiles` 启动对应外部 reviewer
-- 外部 reviewer 都通过 `~/.claude/bin/codeagent-wrapper --backend claude` 启动，实际 provider 与当前 Claude Code 相同
-- GPT 负责后端逻辑、正确性、安全、回归和测试缺口，Grok 负责前端交互、可访问性、设计一致性和前端安全
-- GPT 与 Grok 使用各自 profile 中的 `model` 和 `effort`，默认值分别是 `gpt-5.6-sol` / `xhigh` 与 `grok-4.6` / `high`
-- 外部 reviewer 都传 `--no-session-persistence`，每次审查独立且不可 `resume`
-- 某个 reviewer 失败时只报告该 reviewer 不可用，禁止把其它结果标成它的结论
+默认由主会话审查完整相关 diff、调用者和验收规则；复杂状态、高风险设计、决定性证据缺口或用户要求使独立判断有收益时再安排
 
-### 调试阶段
+用户明确请求 GPT、Grok、双模型审查或 `/ccg:spec-review` 时保留对应外部 profile 功能，使用其配置的 model，思考强度保持 max；请求值、实际生效值与不可用状态按可观测证据记录
 
-| 任务领域 | 推荐模型                                                                   | 角色提示词              |
-| -------- | -------------------------------------------------------------------------- | ----------------------- |
-| 后端问题 | backend 模型优先                                                           | `$BACKEND/debugger.md`  |
-| 前端问题 | frontend 模型优先                                                          | `$FRONTEND/debugger.md` |
-| 不确定   | backend 模型优先，确认涉及前端、布局、界面、页面设计时再调用 frontend 模型 | 对应 debugger           |
+外部 reviewer 通过 `~/.claude/bin/codeagent-wrapper --backend claude` 启动，使用当前 Claude Code 的 provider；审查重点按本次问题分配，来源分别保留
 
-### 实施阶段
+这些外部审查 profile 使用 `--no-session-persistence`，不保存可恢复会话；其他原生调查、审查与修复按实际收益保留身份，适用条件未变时复用已有结论
 
-**默认模式**（Claude 执行）：
+### 实施
 
-- 外部模型仅提供建议，Claude 执行所有文件修改
+主会话默认执行，独立职责有实际收益或用户指定协作时，选择具备所需通信与写入工具的执行者；授权范围内可持续承担调查、实现、排错、验证和文档
 
-**外部 Builder 模式**（用户选择时）：
+使用配置中的外部 route 时，选择相应 `$MODEL/builder.md` 与 wrapper 模板；Hook 注入来源任务、完整当前合同和适用精确 spec，Builder 核对自己的 task／work／run 与需求基准，前台切换保持原工作归属
 
-- backend 模型 + `$BACKEND/builder.md` 只在已审批计划分配的文件范围内写代码
-- Hook 将 active task、完整任务契约和按角色匹配的精确 spec section 注入实际 wrapper stdin
-- Builder 必须核对 task ID 和 revision；dispatch 或 plan 与 authoritative spec 冲突时停止并报告
-- 支持 `codex`、`antigravity`、`grok`、`kimi` 与 `opencode`
-- backend 为 `claude` 时由主会话或已安排的宿主 Agent 实施，需要持续协作时才使用 Team 能力
-- Claude 监控进度，准备 Claude Code 审查材料；用户明确请求外部审查时再准备对应 profile 材料
-- 适用于 M-L 复杂度、低中风险的明确实施任务
+执行者只写负责的文件或共享状态区域，通过控制器维护获委派工作的进度及产物；根负责人处理共享接口、跨职责依赖和总体验收，模型或工具选择本身不增加审批 Gate
+
+计划、精确 spec 和外部结论按宿主真实指令优先级消费，用户当前明确变更同步到实际合同；已授权的普通技术问题由原执行者处理，需要新范围或权限时报告具体影响
 
 ## 3. 调用模板
 
@@ -128,7 +111,6 @@ Bash({
     "CODEAGENT_EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "$SHORT_DESCRIPTION"
 })
 ```
@@ -162,15 +144,13 @@ Bash({
     "CODEAGENT_EOF",
   ].join('\n'),
   run_in_background: true,
-  timeout: 3600000,
   description: "$SHORT_DESCRIPTION"
 })
 ```
 
 ### 条件双视角调用模式
 
-默认由主会话分析；独立调查有明确收益或用户指定多模型时，再分配对应领域角色，实际涉及前端、布局、界面、页面设计或 UI/UX
-时才安排前端视角，独立 Agent 保持各自上下文和叶子限制
+默认由主会话分析；独立调查有明确收益或用户指定多模型时，再分配对应职责，实际涉及前端、布局、界面、页面设计或 UI/UX 时安排相应视角；模型、工具与层级由执行 Agent 自评，所有档位保持 max
 
 用户已将某条 primary route 明确配置为 Codex、Antigravity、Grok、Kimi
 Code 或 OpenCode 时，才按该 route 的配置启动外部 CLI。混合路由中，Claude

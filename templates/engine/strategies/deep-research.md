@@ -27,16 +27,16 @@
 
 识别用户要判断的问题、用途和约束；上下文已有答案时直接使用，只有缺失信息会改变结果时才请求决定
 
-持久任务使用 `update-requirements` 保存当前有效的研究要求，并用 `checkpoint` 记录 `1-clarify`；即时查询直接继续，无需创建研究文件
+持久任务使用 `update-requirements` 保存完整当前目标及研究要求，按 `phase-guide.md § 2` 声明或整理验收合同，保留原研究问题、实际对象和输入；用 `checkpoint` 记录 `1-clarify`，即时查询直接继续，无需创建研究文件
 
 ### Phase 2: 检索与分析 `[required]`
 
 由主会话使用已有搜索、Read 或领域工具获取直接相关证据，核对原始来源中的实体、版本、数值和单位
 
 独立调查有明确收益、材料量需要隔离或用户指定多模型时，再读取 `~/.claude/.ccg/engine/model-router.md`，按
-`phase-guide.md § 6` 限定范围与预算；实际涉及前端问题时才安排前端视角
+`phase-guide.md § 6` 明确职责、输入、回报对象与停止条件；实际涉及前端问题时才安排前端视角
 
-只读规划优先由主会话检索；Agent 名称或 `research` 标记保持原有绑定与权限检查，Workflow 按宿主实际 schema 传递当前要求
+只读规划优先由主会话检索；Agent 名称或 `research` 标记保持原有绑定与权限检查，Workflow 按 `phase-guide.md § 6` 登记工作并通过 `args.ccgWork` target 取得当前合同，脚本及其他 args 保持原语义
 
 持久任务记录 `2-explore`；委派返回后重新 `resolve`，读取当前契约、精确 spec 和下一动作再消费结果
 
@@ -51,8 +51,7 @@
 
 研究问题回答完整即交付，无需等待用户表示满意；用户后续追问沿当前主题处理，要求实施或 POC 时重新判断实际授权
 
-持久任务记录 `4-discuss`，按 `phase-guide.md § 7` 记录规范演进，然后调用 `finish`；有 `resumedTaskId` 时按 § 10
-重新读取父任务的当前要求和下一动作
+持久任务记录 `4-discuss`，研究阶段作为更大目标的一部分时，交付其证据后按当前授权继续余下工作；完整当前目标及必需验收满足后，按 `phase-guide.md § 7` 记录规范演进并调用 `finish`，有 `resumedTaskId` 时按 § 10 重新读取父任务当前要求和下一动作
 
 ## 执行约束
 

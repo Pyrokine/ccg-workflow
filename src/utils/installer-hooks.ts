@@ -1,4 +1,5 @@
 import fs from 'fs-extra'
+import { randomUUID } from 'node:crypto'
 import { rename } from 'node:fs/promises'
 import { join } from 'pathe'
 import { asRecord, parseJsonRecord } from './installer-codex-content'
@@ -69,7 +70,16 @@ export async function installHookScripts(ctx: InstallContext): Promise<boolean> 
   }
 }
 
-const CCG_HOOK_EVENTS = ['UserPromptSubmit', 'SessionStart', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure'] as const
+const CCG_HOOK_EVENTS = [
+  'UserPromptSubmit',
+  'SessionStart',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'SubagentStart',
+  'SubagentStop',
+  'Stop',
+] as const
 
 export async function readHookSettings(ctx: InstallContext): Promise<Record<string, unknown> | null> {
   const settingsPath = join(ctx.installDir, 'settings.json')
@@ -124,19 +134,34 @@ function ccgHookDefinitions(hooksDir: string): Record<string, Record<string, unk
       ],
     },
     PreToolUse: {
-      matcher: 'Bash|Agent|Edit|Write',
+      matcher: 'Bash|Agent|SendMessage|Workflow|TaskStop|Edit|Write|EnterPlanMode|AskUserQuestion',
       hooks: [
         { type: 'command', command: `node ${quoteCommandPath(join(hooksDir, 'subagent-context.js'))}`, timeout: 15 },
       ],
     },
     PostToolUse: {
-      matcher: 'Bash|Agent|TaskOutput',
+      matcher: 'Bash|Agent|SendMessage|Workflow|TaskOutput|TaskStop|AskUserQuestion',
       hooks: [
         { type: 'command', command: `node ${quoteCommandPath(join(hooksDir, 'workflow-state.js'))}`, timeout: 10 },
       ],
     },
     PostToolUseFailure: {
-      matcher: 'Bash|Agent',
+      matcher: 'Bash|Agent|SendMessage|Workflow|TaskStop|AskUserQuestion',
+      hooks: [
+        { type: 'command', command: `node ${quoteCommandPath(join(hooksDir, 'workflow-state.js'))}`, timeout: 10 },
+      ],
+    },
+    SubagentStart: {
+      hooks: [
+        { type: 'command', command: `node ${quoteCommandPath(join(hooksDir, 'workflow-state.js'))}`, timeout: 10 },
+      ],
+    },
+    SubagentStop: {
+      hooks: [
+        { type: 'command', command: `node ${quoteCommandPath(join(hooksDir, 'workflow-state.js'))}`, timeout: 10 },
+      ],
+    },
+    Stop: {
       hooks: [
         { type: 'command', command: `node ${quoteCommandPath(join(hooksDir, 'workflow-state.js'))}`, timeout: 10 },
       ],
@@ -144,8 +169,9 @@ function ccgHookDefinitions(hooksDir: string): Record<string, Record<string, unk
   }
 }
 
-function preservedHookEntries(existing: Record<string, unknown>[]): Record<string, unknown>[] {
+function mergeHookEntries(existing: Record<string, unknown>[], definition: Record<string, unknown>) {
   const preservedEntries: Record<string, unknown>[] = []
+  let firstCcgSlot: number | undefined
   for (const entry of existing) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       preservedEntries.push(entry)
@@ -162,10 +188,16 @@ function preservedHookEntries(existing: Record<string, unknown>[]): Record<strin
       }
       return !isCcgHookCommand((hook as Record<string, unknown>).command)
     })
+    if (preservedCommands.length === commands.length) {
+      preservedEntries.push(entry)
+      continue
+    }
     if (preservedCommands.length > 0) {
       preservedEntries.push({ ...entry, hooks: preservedCommands })
     }
+    firstCcgSlot ??= preservedEntries.length
   }
+  preservedEntries.splice(firstCcgSlot ?? preservedEntries.length, 0, definition)
   return preservedEntries
 }
 
@@ -192,14 +224,22 @@ export async function registerHooksInSettings(ctx: InstallContext): Promise<void
         return
       }
 
-      const preservedEntries = preservedHookEntries((existing || []) as Record<string, unknown>[])
-      hooks[event] = [...preservedEntries, definition]
+      hooks[event] = mergeHookEntries((existing || []) as Record<string, unknown>[], definition)
     }
 
+    if (JSON.stringify(settings.hooks) === JSON.stringify(hooks)) {
+      return
+    }
     settings.hooks = hooks
-    const tempSettingsPath = `${settingsPath}.ccg-${process.pid}.tmp`
+    const mode = (await fs.pathExists(settingsPath)) ? (await fs.stat(settingsPath)).mode & 0o777 : 0o600
+    const tempSettingsPath = `${settingsPath}.ccg-${process.pid}-${randomUUID()}.tmp`
     try {
-      await fs.writeFile(tempSettingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf-8')
+      await fs.writeFile(tempSettingsPath, `${JSON.stringify(settings, null, 2)}\n`, {
+        encoding: 'utf-8',
+        flag: 'wx',
+        mode,
+      })
+      await fs.chmod(tempSettingsPath, mode)
       await rename(tempSettingsPath, settingsPath)
     } finally {
       await fs.remove(tempSettingsPath).catch(() => undefined)

@@ -287,11 +287,11 @@ it.each([tools, 'dsh-ccg/skills'])('documents discovered Rust APIs through %s do
   expect(readme).not.toMatch(/use .*::|Object::new|\.process\(/)
 })
 
-it('keeps orchestration optional, bounded, leaf-only by default and commits user-authorized', () => {
+it('keeps delegation responsibility-based, host-capable and commits user-authorized', () => {
   const text = readFileSync(join(packageRoot, 'templates/skills/orchestration/multi-agent/SKILL.md'), 'utf8')
-  expect(text).toContain('新增 Agent 数量为 0')
-  expect(text).toContain('最大深度')
-  expect(text).toContain('叶子节点')
+  expect(text).toContain('所有模型档位保持 max')
+  expect(text).toContain('执行者通过任务控制器维护获委派工作的进度和产物')
   expect(text).toContain('用户明确要求提交')
-  expect(text).not.toMatch(/≥3 个独立文件\/模块？ → TeamCreate|统一 git add \+ commit|必须用 awaiter|优先 TeamCreate/)
+  expect(text).not.toMatch(/最大深度、token 或时间预算|常规 subagent 为叶子|haiku（快速低成本）/)
+  expect(text).not.toMatch(/统一 git add \+ commit|必须用 awaiter|优先 TeamCreate|最多 [23] 轮/)
 })

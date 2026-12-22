@@ -66,6 +66,9 @@ async function createInstalledFixture(): Promise<void> {
       PreToolUse: [hookEntry(['subagent-context.js'])],
       PostToolUse: [hookEntry(['workflow-state.js'])],
       PostToolUseFailure: [hookEntry(['workflow-state.js'])],
+      SubagentStart: [hookEntry(['workflow-state.js'])],
+      SubagentStop: [hookEntry(['workflow-state.js'])],
+      Stop: [hookEntry(['workflow-state.js'])],
     },
   })
 
@@ -151,14 +154,14 @@ afterAll(async () => {
 })
 
 describe('doctor', () => {
-  it('checks the private version, complete Hook runtime, and all five Hook events', async () => {
+  it('checks the private version, complete Hook runtime, and all native lifecycle events', async () => {
     await createInstalledFixture()
 
     const output = await captureConsole(doctor)
 
     expect(output).toContain('CCG Doctor v3.7.4-aug.2')
     expect(output).toContain(`${hookScripts.length}/${hookScripts.length} scripts`)
-    expect(output).toContain('5/5 events')
+    expect(output).toContain('9/9 handlers across 8/8 events')
     expect(output).toContain('No failures;')
   })
 

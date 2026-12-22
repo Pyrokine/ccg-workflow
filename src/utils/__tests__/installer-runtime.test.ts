@@ -97,6 +97,22 @@ describe('uninstallWorkflows E2E', () => {
             hooks: [{ type: 'command', command: 'node C:\\Users\\x\\.claude\\hooks\\ccg\\workflow-state.js' }],
           },
         ],
+        SubagentStart: [
+          {
+            hooks: [
+              { type: 'command', command: `node ${join(hookDir, 'workflow-state.js')}` },
+              { type: 'command', command: 'node /tmp/user-agent-start.js' },
+            ],
+          },
+        ],
+        SubagentStop: [
+          {
+            hooks: [
+              { type: 'command', command: `node ${join(hookDir, 'workflow-state.js')}` },
+              { type: 'command', command: 'node /tmp/user-agent-stop.js' },
+            ],
+          },
+        ],
       },
     })
 
@@ -108,6 +124,10 @@ describe('uninstallWorkflows E2E', () => {
     const settings = await fs.readJson(join(tmpDir, 'settings.json'))
     expect(settings.hooks.SessionStart[0].hooks).toEqual([{ type: 'command', command: 'node /tmp/user-hook.js' }])
     expect(settings.hooks.Stop).toBeUndefined()
+    expect(settings.hooks.SubagentStart[0].hooks).toEqual([
+      { type: 'command', command: 'node /tmp/user-agent-start.js' },
+    ])
+    expect(settings.hooks.SubagentStop[0].hooks).toEqual([{ type: 'command', command: 'node /tmp/user-agent-stop.js' }])
   })
 
   it('uninstall on empty dir succeeds without errors', async () => {
@@ -218,7 +238,7 @@ describe('installWorkflows — persistent task Hooks', () => {
     ])
     expect(settings.hooks.PreToolUse).toEqual([
       {
-        matcher: 'Bash|Agent|Edit|Write',
+        matcher: 'Bash|Agent|SendMessage|Workflow|TaskStop|Edit|Write|EnterPlanMode|AskUserQuestion',
         hooks: [{ type: 'command', command: `node "${join(hookDir, 'subagent-context.js')}"`, timeout: 15 }],
       },
     ])
@@ -228,22 +248,71 @@ describe('installWorkflows — persistent task Hooks', () => {
     ])
     expect(settings.hooks.PostToolUse).toEqual([
       {
-        matcher: 'Bash|Agent|TaskOutput',
+        matcher: 'Bash|Agent|SendMessage|Workflow|TaskOutput|TaskStop|AskUserQuestion',
         hooks: [{ type: 'command', command: `node "${join(hookDir, 'workflow-state.js')}"`, timeout: 10 }],
       },
     ])
     expect(settings.hooks.PostToolUseFailure).toEqual([
       {
-        matcher: 'Bash|Agent',
+        matcher: 'Bash|Agent|SendMessage|Workflow|TaskStop|AskUserQuestion',
         hooks: [{ type: 'command', command: `node "${join(hookDir, 'workflow-state.js')}"`, timeout: 10 }],
       },
     ])
+    for (const event of ['SubagentStart', 'SubagentStop', 'Stop']) {
+      expect(settings.hooks[event]).toEqual([
+        { hooks: [{ type: 'command', command: `node "${join(hookDir, 'workflow-state.js')}"`, timeout: 10 }] },
+      ])
+    }
+    expect(new RegExp(settings.hooks.PreToolUse[0].matcher).test('EnterPlanMode')).toBe(true)
+    expect(new RegExp(settings.hooks.PreToolUse[0].matcher).test('SendMessage')).toBe(true)
+    const guide = await fs.readFile(join(tmpDir, '.ccg', 'engine', 'phase-guide.md'), 'utf8')
+    expect(guide).toContain('permission_mode: bypassPermissions')
+    for (const strategy of ['guided-develop', 'refactor-safely', 'full-collaborate']) {
+      const content = await fs.readFile(join(tmpDir, '.ccg', 'engine', 'strategies', `${strategy}.md`), 'utf8')
+      expect(content).toContain('规划入口与 YOLO 下的审批条件遵循 `phase-guide.md § 3`')
+    }
+    for (const mode of ['bypassPermissions', 'plan', 'default']) {
+      const guarded = spawnSync(process.execPath, [join(hookDir, 'subagent-context.js')], {
+        input: JSON.stringify({
+          hook_event_name: 'PreToolUse',
+          cwd: tmpDir,
+          tool_name: 'EnterPlanMode',
+          tool_input: {},
+          permission_mode: mode,
+        }),
+        encoding: 'utf8',
+      })
+      expect(guarded.status, guarded.stderr).toBe(0)
+      if (mode === 'bypassPermissions') {
+        expect(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+      } else {
+        expect(guarded.stdout).toBe('')
+      }
+    }
   })
 
   it('replaces old CCG commands while preserving every user Hook entry', async () => {
     const oldCcg = `node ${join(tmpDir, 'hooks', 'ccg', 'old-session.js')}`
     await fs.writeJson(join(tmpDir, 'settings.json'), {
+      permissions: { defaultMode: 'acceptEdits', deny: ['Edit(private-config.json)'] },
       hooks: {
+        Stop: [
+          {
+            hooks: [
+              { type: 'command', command: oldCcg },
+              { type: 'command', command: 'node /tmp/user-stop.js', timeout: 20 },
+            ],
+          },
+        ],
+        PreToolUse: [
+          {
+            matcher: 'Bash|Agent|Edit|Write',
+            hooks: [
+              { type: 'command', command: `node ${join(tmpDir, 'hooks', 'ccg', 'subagent-context.js')}` },
+              { type: 'command', command: 'node /tmp/user-pre-tool.js' },
+            ],
+          },
+        ],
         SessionStart: [
           {
             matcher: 'startup',
@@ -272,6 +341,34 @@ describe('installWorkflows — persistent task Hooks', () => {
     expect(serialized).toContain('/tmp/user-startup.js')
     expect(serialized).toContain('/tmp/user-compact.js')
     expect(settings.hooks.SessionStart).toHaveLength(3)
+    expect(settings.permissions).toEqual({ defaultMode: 'acceptEdits', deny: ['Edit(private-config.json)'] })
+    const expectedStop = [
+      { hooks: [{ type: 'command', command: 'node /tmp/user-stop.js', timeout: 20 }] },
+      {
+        hooks: [
+          { type: 'command', command: `node "${join(tmpDir, 'hooks', 'ccg', 'workflow-state.js')}"`, timeout: 10 },
+        ],
+      },
+    ]
+    expect(settings.hooks.Stop).toEqual(expectedStop)
+    const repeated = await installWorkflows(['go'], tmpDir, true, {
+      mcpProvider: 'skip',
+      skipBinary: true,
+    })
+    expect(repeated.success).toBe(true)
+    expect((await fs.readJson(join(tmpDir, 'settings.json'))).hooks.Stop).toEqual(expectedStop)
+    expect(settings.hooks.PreToolUse).toEqual([
+      {
+        matcher: 'Bash|Agent|Edit|Write',
+        hooks: [{ type: 'command', command: 'node /tmp/user-pre-tool.js' }],
+      },
+      {
+        matcher: 'Bash|Agent|SendMessage|Workflow|TaskStop|Edit|Write|EnterPlanMode|AskUserQuestion',
+        hooks: [
+          { type: 'command', command: `node "${join(tmpDir, 'hooks', 'ccg', 'subagent-context.js')}"`, timeout: 15 },
+        ],
+      },
+    ])
   })
 
   it('does not overwrite malformed settings JSON', async () => {

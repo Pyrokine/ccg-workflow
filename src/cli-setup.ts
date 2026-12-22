@@ -1,5 +1,5 @@
 import ansis from 'ansis'
-import type { CAC } from 'cac'
+import cac, { type CAC } from 'cac'
 import { homedir } from 'node:os'
 import { join } from 'pathe'
 import { version } from '../package.json'
@@ -9,6 +9,7 @@ import { doctor, status } from './commands/doctor'
 import { init } from './commands/init'
 import { showMainMenu } from './commands/menu'
 import { registerSkillCommands } from './commands/skills'
+import { update } from './commands/update'
 import { i18n, initI18n } from './i18n'
 import type { CliOptions } from './types'
 import { readCcgConfig } from './utils/config'
@@ -29,7 +30,25 @@ function customizeHelp(sections: HelpSection[]): HelpSection[] {
   return sections
 }
 
-export async function setupCommands(cli: CAC): Promise<void> {
+export async function runCli(argv: string[] = process.argv): Promise<void> {
+  const cli = cac('ccg')
+  await setupCommands(cli)
+  try {
+    cli.parse(argv, { run: false })
+    await cli.runMatchedCommand()
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'CACError') {
+      throw error
+    }
+    const unknown = !cli.matchedCommandName && cli.args.length > 0 && error.message.startsWith('Unused args:')
+    const message = unknown ? i18n.t('common:unknownSubcommand', { subcommand: cli.args[0] }) : error.message
+    console.error(ansis.red(message))
+    console.error(ansis.gray(`ccg --help  ${i18n.t('cli:help.optionDescriptions.displayHelp')}`))
+    process.exitCode = 1
+  }
+}
+
+async function setupCommands(cli: CAC): Promise<void> {
   try {
     const config = await readCcgConfig()
     const defaultLang = config?.general?.language || 'zh-CN'
@@ -41,6 +60,7 @@ export async function setupCommands(cli: CAC): Promise<void> {
   registerSkillCommands(cli)
   registerMenuCommand(cli)
   registerInitCommand(cli)
+  registerUpdateCommand(cli)
   registerMcpDiagnosticCommands(cli)
   registerConfigCommand(cli)
   registerHealthCommands(cli)
@@ -55,8 +75,9 @@ function appendHelpCommands(sections: HelpSection[]): void {
   sections.push({
     title: ansis.yellow(i18n.t('cli:help.commands')),
     body: [
-      `  ${ansis.cyan('ccg')}              ${i18n.t('cli:help.commandDescriptions.showMenu')}`,
+      `  ${ansis.cyan('ccg')} | ${ansis.cyan('ccg menu')}   ${i18n.t('cli:help.commandDescriptions.showMenu')}`,
       `  ${ansis.cyan('ccg init')} | ${ansis.cyan('i')}     ${i18n.t('cli:help.commandDescriptions.initConfig')}`,
+      `  ${ansis.cyan('ccg update')}       ${i18n.t('menu:options.update')}`,
       `  ${ansis.cyan('ccg config mcp')}   ${i18n.t('cli:help.commandDescriptions.configMcp')}`,
       `  ${ansis.cyan('ccg diagnose-mcp')} ${i18n.t('cli:help.commandDescriptions.diagnoseMcp')}`,
       `  ${ansis.cyan('ccg fix-mcp')}      ${i18n.t('cli:help.commandDescriptions.fixMcp')}`,
@@ -222,6 +243,7 @@ async function handleDshAction(action = 'install', options: { profile?: string |
 function registerMenuCommand(cli: CAC): void {
   cli
     .command('', i18n.t('cli:help.commandDescriptions.showMenu'))
+    .alias('menu')
     .option('--lang, -l <lang>', `${i18n.t('cli:help.optionDescriptions.displayLanguage')} (zh-CN, en)`)
     .action(async (options: CliOptions) => {
       if (options.lang) {
@@ -253,6 +275,17 @@ function registerInitCommand(cli: CAC): void {
     })
 }
 
+function registerUpdateCommand(cli: CAC): void {
+  cli.command('update', i18n.t('menu:options.update')).action(async () => {
+    if (!process.stdin.isTTY) {
+      console.error(ansis.red(`${i18n.t('update:runInNewTerminal')} ccg update`))
+      process.exitCode = 1
+      return
+    }
+    await update()
+  })
+}
+
 function registerMcpDiagnosticCommands(cli: CAC): void {
   cli.command('diagnose-mcp', i18n.t('cli:help.commandDescriptions.diagnoseMcp')).action(async () => {
     await diagnoseMcp()
@@ -281,8 +314,9 @@ function registerConfigCommand(cli: CAC): void {
       if (subcommand === 'mcp') {
         await configMcp()
       } else {
-        console.log(ansis.red(i18n.t('common:unknownSubcommand', { subcommand })))
-        console.log(ansis.gray(i18n.t('common:availableSubcommands', { list: 'mcp' })))
+        console.error(ansis.red(i18n.t('common:unknownSubcommand', { subcommand })))
+        console.error(ansis.gray(i18n.t('common:availableSubcommands', { list: 'mcp' })))
+        process.exitCode = 1
       }
     })
 }

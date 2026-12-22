@@ -23,6 +23,9 @@ const HOOK_EVENTS: Record<string, string[]> = {
   PreToolUse: ['subagent-context.js'],
   PostToolUse: ['workflow-state.js'],
   PostToolUseFailure: ['workflow-state.js'],
+  SubagentStart: ['workflow-state.js'],
+  SubagentStop: ['workflow-state.js'],
+  Stop: ['workflow-state.js'],
 }
 
 type CodexModeStatus =
@@ -138,7 +141,7 @@ function normalized(command: string): string {
   return command.replaceAll('\\', '/')
 }
 
-function registeredCommands(settings: RecordValue, event: string): string[] {
+function registeredHandlers(settings: RecordValue, event: string): RecordValue[] {
   const entries = record(settings.hooks)[event]
   if (!Array.isArray(entries)) {
     return []
@@ -146,9 +149,7 @@ function registeredCommands(settings: RecordValue, event: string): string[] {
   return entries.flatMap((entry) => {
     const handlers = record(entry).hooks
     return Array.isArray(handlers)
-      ? handlers
-          .filter((h) => record(h).type === 'command' && typeof record(h).command === 'string')
-          .map((h) => String(record(h).command))
+      ? handlers.map(record).filter((h) => h.type === 'command' && typeof h.command === 'string')
       : []
   })
 }
@@ -170,12 +171,23 @@ async function claudeRegistrationStatus(installDir: string) {
   const settings = await readText(join(installDir, 'settings.json'))
   let registered = 0
   let registeredEvents = 0
+  let staleTimeouts = 0
   let invalidSettings = false
   try {
     const json = record(JSON.parse(settings || '{}'))
     for (const [event, handlers] of Object.entries(HOOK_EVENTS)) {
-      const commands = registeredCommands(json, event)
-      const count = handlers.filter((name) => commands.some((cmd) => references(cmd, join(hookDir, name)))).length
+      const entries = registeredHandlers(json, event)
+      let count = 0
+      for (const name of handlers) {
+        const path = join(hookDir, name)
+        const matches = entries.filter((entry) => references(String(entry.command), path))
+        if (matches.length) {
+          count++
+        }
+        if (matches.some(({ timeout }) => typeof timeout === 'number' && timeout > 600)) {
+          staleTimeouts++
+        }
+      }
       registered += count
       if (count === handlers.length) {
         registeredEvents++
@@ -184,16 +196,18 @@ async function claudeRegistrationStatus(installDir: string) {
   } catch {
     invalidSettings = true
   }
-  return { registered, registeredEvents, invalidSettings }
+  return { registered, registeredEvents, invalidSettings, staleTimeouts }
 }
 
 export async function claudeChecks(installDir: string, commandFiles: string[]): Promise<DoctorCheck[]> {
   const hookFiles = await files(join(installDir, 'hooks', 'ccg'))
   const missing = HOOK_FILES.filter((f) => !hookFiles.includes(f))
-  const { registered, registeredEvents, invalidSettings } = await claudeRegistrationStatus(installDir)
+  const { registered, registeredEvents, invalidSettings, staleTimeouts } = await claudeRegistrationStatus(installDir)
   const rules = (await files(join(installDir, 'rules'))).filter((f) => f.startsWith('ccg-') && f.endsWith('.md'))
   const hasEngineCommand = await fs.pathExists(join(installDir, 'commands', 'ccg.md'))
   const hookDetail = `${HOOK_FILES.length - missing.length}/${HOOK_FILES.length} scripts`
+  const events = Object.values(HOOK_EVENTS)
+  const handlerCount = events.reduce((total, handlers) => total + handlers.length, 0)
   return [
     check(
       'claude.commands',
@@ -210,10 +224,12 @@ export async function claudeChecks(installDir: string, commandFiles: string[]): 
     check(
       'claude.hook-registration',
       'Hook registration',
-      registered === 6 && !invalidSettings ? 'pass' : 'fail',
+      registered !== handlerCount || invalidSettings ? 'fail' : staleTimeouts ? 'warn' : 'pass',
       invalidSettings
         ? 'settings.json is invalid'
-        : `${registered}/6 handlers across ${registeredEvents}/5 events in settings.json`
+        : `${registered}/${handlerCount} handlers across ${registeredEvents}/${events.length} events in settings.json` +
+            (staleTimeouts ? `; ${staleTimeouts} with a timeout over 600 seconds` : ''),
+      staleTimeouts ? 'Hook timeouts use seconds. Run ccg update to refresh CCG hooks.' : undefined
     ),
     check('claude.rules', 'Rules', rules.length >= 2 ? 'pass' : 'warn', `${rules.length} CCG rules installed`),
   ]

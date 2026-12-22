@@ -4,8 +4,8 @@
 
 ## 适用条件
 
-- 复杂度 L 或 XL，跨模块、公共接口或架构级变更
-- 风险 medium 或 high
+- 复杂度 L 或 XL，跨模块、公共接口或架构级变更；high 风险功能不按文件数降为 taskless
+- 风险按实际行为判断，low、medium 和 high 均可使用
 - 需要完整的方案和验收记录
 
 ## 工作流状态机
@@ -15,7 +15,7 @@
 `[phase-state:2-ideation]` 当前阶段：方案分析 Gate: 目标和约束明确 Next: 根据证据选择方案 `[/phase-state:2-ideation]`
 
 `[phase-state:3-planning]` 当前阶段：详细规划 Gate: 方案分析完成 Next:
-必要的新方案审批后实施，复用已有批准 `[/phase-state:3-planning]`
+保存计划并复用已有授权，实际未决事项按协议请求决定 `[/phase-state:3-planning]`
 
 `[phase-state:4-implementation]` 当前阶段：实施 Gate: 计划已获授权 Next:
 整批实施完成后集中验收 `[/phase-state:4-implementation]`
@@ -46,13 +46,16 @@
 
 ### Phase 3: 详细规划 `[required]`
 
+规划入口与 YOLO 下的审批条件遵循 `phase-guide.md § 3`
+
 计划包含文件分组、依赖方向、实施步骤、接口和数据影响、测试方法、验收标准与必要恢复路径；按实体、版本、依赖方向和排除项核对精确
 spec，再用 `write-artifact` 保存 `plan.md`
 
-复杂方案、公共接口变化、数据迁移或未决选择需要用户审批，记录 `3-planning`，设置 `gate: user_approval_required` 并等待明确确认（HARD
-STOP）
+当前授权覆盖方案、范围和限制，且没有需要用户决定的事项时，Gate 保持为 `null`，直接进入 `4-implementation`；阶段、策略或同范围候选变化继续复用授权，执行者选择由现有协作规则处理
 
-已有相同方案的批准且范围、约束未变时直接复用；用户批准后清除 Gate，进入 `4-implementation`，默认由主会话实施，执行者选择无需另设审批
+需要审批且尚未获准的方案、真实新增范围、授权缺口或影响结果的未决选择，按 `phase-guide.md § 3` 展示具体事项，通过 `checkpoint` 记录 `3-planning`、实际待决项 `decisionRequest` 和 `gate: user_approval_required`，等待该事项的用户决定（HARD STOP）；单独重设 Gate 不构成新的提问依据
+
+按完整实际回答更新 requirements，保留附加限制，清除已答项并保留其余待决项；所需决定已明确后进入实施，默认由主会话执行
 
 ### Phase 4: 实施
 
@@ -62,15 +65,16 @@ STOP）
 
 #### 独立委派
 
-有明确收益或用户指定协作时，按文件所有权安排互不重叠的子任务，遵守 `phase-guide.md § 6` 的总量、深度、预算、停止条件和返回格式
+有明确收益或用户指定协作时，按完整职责与写入归属安排工作，遵守 `phase-guide.md § 6` 的目标、输入、实际依赖、停止条件和回报合同
 
-每个 Builder 接收工作目录、task ID、revision、完整当前 requirements、匹配角色的精确 spec、实施步骤及验收标准；Builder
-只修改已分配文件并保持叶子角色，`.ccg/` 由主会话管理
+每个 Builder 接收工作目录、来源 task ID、工作及运行定位、当前 requirements、适用精确 spec、实施步骤及验收标准；Builder 持续负责调查、实现、修复与验证，通过控制器维护获委派工作的进度和产物
+
+模型、工具、fresh／fork／resume 与层级由实际执行 Agent 自评，所有模型档位保持 max；稳定接口下独立模块可并行，下游只等待自己的实际前置条件
 
 需要持续协作时使用宿主可用的 Team 能力，独立有界工作可使用普通 Agent；用户指定外部实施时按 model-router 已有 wrapper
 模板调用，backend 为 `claude` 时使用宿主能力
 
-Workflow 按宿主实际 schema 传递当前要求与角色限制，返回后核对当前 authority，脚本保持原有输入合同
+Workflow 按 `phase-guide.md § 6` 先登记工作，再显式传入 `args.ccgWork` target，由原脚本取得当前合同，其他 args 保持原语义；返回后按来源工作与实际回执核对，运行中续接确认原执行停止后再安排
 
 #### 等待与结果处理
 
@@ -106,5 +110,5 @@ Workflow 按宿主实际 schema 传递当前要求与角色限制，返回后核
 ## 执行约束
 
 - 复杂方案保留必要审批，相同方案已有批准时复用
-- 主会话默认实施，独立委派保持文件所有权、预算与叶子限制
+- 主会话默认实施，独立委派保持完整职责、唯一写入者、实际授权与数据边界
 - 完成整批修改后集中验收，范围内已确认的问题持续修复

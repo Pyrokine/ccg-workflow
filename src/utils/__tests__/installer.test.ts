@@ -1,7 +1,8 @@
 import fs from 'fs-extra'
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { modelChoices } from '../../commands/model-prompts'
 import {
   getAllCommandIds,
   getWorkflowById,
@@ -9,6 +10,7 @@ import {
   getWorkflowPreset,
   injectConfigVariables,
 } from '../installer'
+import { collectInvocableSkills, collectNativeSkills } from '../skill-registry'
 
 // Helper: find package root
 function findPackageRoot(): string {
@@ -237,6 +239,54 @@ describe('template variable completeness', () => {
   }
 
   const allTemplates = collectTemplateFiles(TEMPLATES_DIR)
+  const root = join(PACKAGE_ROOT, 'templates')
+  const skills = join(root, 'skills')
+  const commands = [...allTemplates, ...collectTemplateFiles(LEGACY_TEMPLATES_DIR)]
+  const references = [
+    ...commands,
+    ...collectTemplateFiles(join(root, 'engine')),
+    ...collectTemplateFiles(join(root, 'prompts')),
+    ...collectTemplateFiles(skills).filter((file) => !file.startsWith(join(skills, 'domains', 'security'))),
+  ]
+
+  it('uses registered CCG names in command examples, prompts and skills', () => {
+    const names = new Set([
+      ...getWorkflowConfigs().flatMap((workflow) => workflow.commands),
+      ...collectInvocableSkills(skills).map((skill) => skill.name),
+    ])
+    const native = new Set(collectNativeSkills(skills).map((skill) => skill.name))
+    const invocation = /(?<![\w./-])\/ccg(?<prefix>[:-])(?<name>[a-z0-9-]+(?::[a-z0-9-]+)*)(?![\w/-])/g
+    for (const file of references) {
+      const text = readFileSync(file, 'utf8')
+      for (const [call, prefix, name] of text.matchAll(invocation)) {
+        expect((prefix === ':' ? names : native).has(name), `${file}: ${call}`).toBe(true)
+      }
+      for (const [call, name] of text.matchAll(/^\/(?<name>[a-z0-9-]+)(?=\s|$)/gm)) {
+        expect(names.has(name), `${file}: use /ccg:${name} instead of ${call}`).toBe(false)
+      }
+    }
+  })
+
+  it('resolves relative Markdown and stylesheet links in template prose', () => {
+    for (const file of references) {
+      const prose = readFileSync(file, 'utf8').replace(/`[^`\n]*`/g, '')
+      for (const [, target] of prose.matchAll(/\]\((?<target>[\w./-]+\.(?:md|css))(?:#[^\s)]*)?\)/g)) {
+        expect(fs.existsSync(join(dirname(file), target)), `${file}: ${target}`).toBe(true)
+      }
+    }
+  })
+
+  it('resolves role prompts for every selectable primary route', () => {
+    const source = commands.map((file) => readFileSync(file, 'utf8')).join('\n')
+    for (const { value: primary } of modelChoices()) {
+      const rendered = injectConfigVariables(source, { routing: { frontend: { primary }, backend: { primary } } })
+      const paths = new Set(rendered.match(/prompts\/[^/\s]+\/[\w-]+\.md/g))
+      expect(paths.has(`prompts/${primary}/frontend.md`)).toBe(true)
+      for (const path of paths) {
+        expect(fs.existsSync(join(root, path)), path).toBe(true)
+      }
+    }
+  })
 
   it('finds template files', () => {
     expect(allTemplates.length).toBeGreaterThan(0)

@@ -54,7 +54,7 @@ Read("~/.claude/.ccg/engine/model-router.md")
 
 ## Spec Evolution 与完成
 
-按 `phase-guide.md § 7` 记录规范演进；审查报告交付后调用 `finish`，有 `resumedTaskId` 时按 § 10 重新读取并继续父任务
+按 `phase-guide.md § 7` 记录规范演进；当前完整审查目标与已授权修复的必需验收满足后，按 § 10 调用 `finish`，有 `resumedTaskId` 时重新读取并继续父任务
 
 ## 执行约束
 

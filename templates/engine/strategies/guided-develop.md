@@ -4,7 +4,7 @@
 
 ## 适用条件
 
-- 复杂度 M，通常为 2 至 5 个文件、单个模块
+- 复杂度 M，通常为 2 至 5 个文件、单个模块；S + medium 的小功能也使用本策略
 - 需要规划实施步骤与验收条件
 - 风险 low 或 medium
 
@@ -16,7 +16,7 @@
 
 `[phase-state:3-analysis]` 当前阶段：领域分析 Gate: 上下文已收集 Next: 形成实施方案 `[/phase-state:3-analysis]`
 
-`[phase-state:4-plan]` 当前阶段：规划 Gate: 分析已完成 Next: 审批必要的新方案，复用已有相同方案的批准
+`[phase-state:4-plan]` 当前阶段：规划 Gate: 分析已完成 Next: 保存计划并复用已有授权，实际未决事项按协议请求决定
 `[/phase-state:4-plan]`
 
 `[phase-state:5-implement]` 当前阶段：实施 Gate: 方案已获授权 Next: 完整功能完成后集中验收 `[/phase-state:5-implement]`
@@ -46,23 +46,26 @@
 
 ### Phase 4: 规划 `[required]`
 
+规划入口与 YOLO 下的审批条件遵循 `phase-guide.md § 3`
+
 计划包含选定方案、按文件分组的步骤、行为及接口影响、必要测试与验收标准；写入前核对实体、版本、依赖方向和排除项，再用
 `write-artifact` 保存 `plan.md`
 
-复杂方案、公共接口变化或存在未决选择时，展示计划，记录 `4-plan`，设置 `gate: user_approval_required` 并等待确认（HARD STOP）
+当前授权覆盖方案、范围和限制，且没有需要用户决定的事项时，Gate 保持为 `null`，直接进入 `5-implement`；阶段、策略或同范围候选变化继续复用授权，执行者选择由现有协作规则处理
 
-已有相同方案的批准且范围、约束未变时复用批准；方案明确且已获授权时直接继续，无需重新询问执行者选择
+需要审批且尚未获准的方案、真实新增范围、授权缺口或影响结果的未决选择，按 `phase-guide.md § 3` 展示具体事项，通过 `checkpoint` 记录 `4-plan`、实际待决项 `decisionRequest` 和 `gate: user_approval_required`，等待该事项的用户决定（HARD STOP）；单独重设 Gate 不构成新的提问依据
 
-批准后使用 `checkpoint` 清除 Gate 并进入 `5-implement`，默认由主会话实施
+按完整实际回答更新 requirements，保留附加限制，清除已答项并保留其余待决项；所需决定已明确后进入实施，默认由主会话执行
 
 ### Phase 5: 实施
 
 按已授权计划完成当前功能，连续修复范围内已确认的问题；需要新范围或权限时说明具体影响并等待决定
 
-用户指定外部实施或存在适合独立委派的文件组时，按 § 6 限定写范围、总量、深度、预算和停止条件，使用模型路由已有调用模板；Builder
-接收完整当前 requirements 和精确 spec，保持叶子角色并保留 `.ccg/` 的主会话所有权
+用户指定外部实施或独立职责有协作收益时，按 `phase-guide.md § 6` 明确目标、输入、写入归属、停止条件与回报对象，使用模型路由已有调用模板
 
-Workflow 使用宿主实际 schema 传递要求，Agent prompt 注入规则按其工具范围应用；外部调用失败或超时时保留实际结果，主会话在原授权内继续可独立完成的工作
+Builder 接收完整当前 requirements 和适用精确 spec，持续负责调查、实现、修复与验证，通过控制器维护获委派工作的进度和产物；模型、工具和层级由执行 Agent 自评，保持实际授权与数据边界
+
+Workflow 按 `phase-guide.md § 6` 先登记工作，再通过 `args.ccgWork` 传入真实 target，由原脚本消费当前合同，其他 args 保持原语义；Agent prompt 注入仅用于对应工具，外部调用失败或超时时保留实际结果，主会话在原授权内继续独立工作
 
 使用 `checkpoint` 维护 `5-implement` 的实际下一动作
 
