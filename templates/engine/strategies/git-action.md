@@ -17,7 +17,7 @@ task 的一个步骤，只执行用户授权的 Git 动作，不改变任务生�
 根据用户请求中的关键词，加载对应的现有命令文件并按其指令执行：
 
 | 关键词                       | 命令文件                                   | 说明                            |
-|------------------------------|--------------------------------------------|---------------------------------|
+| ---------------------------- | ------------------------------------------ | ------------------------------- |
 | commit, 提交                 | `~/.claude/commands/ccg/commit.md`         | 智能提交（conventional commit） |
 | rollback, 回滚, revert, undo | `~/.claude/commands/ccg/rollback.md`       | 交互式回滚                      |
 | clean branch, 清理分支       | `~/.claude/commands/ccg/clean-branches.md` | 清理已合并分支                  |
@@ -36,9 +36,9 @@ task 的一个步骤，只执行用户授权的 Git 动作，不改变任务生�
 
 - Claude 直接处理
 - 遵循 Git 安全原则：
-    - 破坏性操作（force push, reset --hard）前必须确认
-    - 不自动 push 到远程（除非用户明确要求）
-    - 优先创建新 commit 而非 amend
+  - 破坏性操作（force push, reset --hard）前必须确认
+  - 不自动 push 到远程（除非用户明确要求）
+  - 优先创建新 commit 而非 amend
 
 ---
 

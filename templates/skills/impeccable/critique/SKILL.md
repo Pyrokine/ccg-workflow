@@ -166,9 +166,9 @@ definitions):
 
 > _Consult [personas](reference/personas.md)_
 
-Auto-select 2–3 personas most relevant to this interface type (use the selection table in the reference). If `CLAUDE.md`
-contains a `## Design Context` section from `teach-impeccable`, also generate 1–2 project-specific personas from the
-audience/brand info.
+Use the selection table to choose 2–3 personas for this interface. If the project instructions (such as `CLAUDE.md`)
+or `.impeccable.md` contain a `## Design Context` section, use its audience and brand details to create 1–2 additional
+project-specific personas.
 
 For each selected persona, walk through the primary user action and list specific red flags found:
 
@@ -247,6 +247,6 @@ List recommended playbooks in priority order, based on the user's answers:
 
 After presenting the summary, tell the user:
 
-> Use `/ccg:frontend-design` with these playbooks one at a time, together, or in the order you prefer.
+> Use the `frontend-design` skill with these playbooks one at a time, together, or in the order you prefer.
 >
 > Apply the `critique` playbook again after fixes to compare the score.

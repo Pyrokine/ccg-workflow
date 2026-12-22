@@ -20,7 +20,7 @@ Keep users informed about what's happening through timely, appropriate feedback.
 **Scoring**:
 
 | Score | Criteria                                                      |
-|-------|---------------------------------------------------------------|
+| ----- | ------------------------------------------------------------- |
 | 0     | No feedback — user is guessing what happened                  |
 | 1     | Rare feedback — most actions produce no visible response      |
 | 2     | Partial — some states communicated, major gaps remain         |
@@ -42,7 +42,7 @@ Speak the user's language. Follow real-world conventions. Information appears in
 **Scoring**:
 
 | Score | Criteria                                                 |
-|-------|----------------------------------------------------------|
+| ----- | -------------------------------------------------------- |
 | 0     | Pure tech jargon, alien to users                         |
 | 1     | Mostly confusing — requires domain expertise to navigate |
 | 2     | Mixed — some plain language, some jargon leaks through   |
@@ -64,7 +64,7 @@ Users need a clear "emergency exit" from unwanted states without extended dialog
 **Scoring**:
 
 | Score | Criteria                                                 |
-|-------|----------------------------------------------------------|
+| ----- | -------------------------------------------------------- |
 | 0     | Users get trapped — no way out without refreshing        |
 | 1     | Difficult exits — must find obscure paths to escape      |
 | 2     | Some exits — main flows have escape, edge cases don't    |
@@ -86,7 +86,7 @@ Users shouldn't wonder whether different words, situations, or actions mean the 
 **Scoring**:
 
 | Score | Criteria                                                                  |
-|-------|---------------------------------------------------------------------------|
+| ----- | ------------------------------------------------------------------------- |
 | 0     | Inconsistent everywhere — feels like different products stitched together |
 | 1     | Many inconsistencies — similar things look/behave differently             |
 | 2     | Partially consistent — main flows match, details diverge                  |
@@ -108,7 +108,7 @@ Better than good error messages is a design that prevents problems in the first 
 **Scoring**:
 
 | Score | Criteria                                                       |
-|-------|----------------------------------------------------------------|
+| ----- | -------------------------------------------------------------- |
 | 0     | Errors easy to make — no guardrails anywhere                   |
 | 1     | Few safeguards — some inputs validated, most aren't            |
 | 2     | Partial prevention — common errors caught, edge cases slip     |
@@ -130,7 +130,7 @@ Minimize memory load. Make objects, actions, and options visible or easily retri
 **Scoring**:
 
 | Score | Criteria                                                        |
-|-------|-----------------------------------------------------------------|
+| ----- | --------------------------------------------------------------- |
 | 0     | Heavy memorization — users must remember paths and commands     |
 | 1     | Mostly recall — many hidden features, few visible cues          |
 | 2     | Some aids — main actions visible, secondary features hidden     |
@@ -152,7 +152,7 @@ Accelerators — invisible to novices — speed up expert interaction.
 **Scoring**:
 
 | Score | Criteria                                                       |
-|-------|----------------------------------------------------------------|
+| ----- | -------------------------------------------------------------- |
 | 0     | One rigid path — no shortcuts or alternatives                  |
 | 1     | Limited flexibility — few alternatives to the main path        |
 | 2     | Some shortcuts — basic keyboard support, limited bulk actions  |
@@ -174,7 +174,7 @@ Interfaces should not contain irrelevant or rarely needed information. Every ele
 **Scoring**:
 
 | Score | Criteria                                                 |
-|-------|----------------------------------------------------------|
+| ----- | -------------------------------------------------------- |
 | 0     | Overwhelming — everything competes for attention equally |
 | 1     | Cluttered — too much noise, hard to find what matters    |
 | 2     | Some clutter — main content clear, periphery noisy       |
@@ -196,7 +196,7 @@ Error messages should use plain language, precisely indicate the problem, and co
 **Scoring**:
 
 | Score | Criteria                                                              |
-|-------|-----------------------------------------------------------------------|
+| ----- | --------------------------------------------------------------------- |
 | 0     | Cryptic errors — codes, jargon, or no message at all                  |
 | 1     | Vague errors — "Something went wrong" with no guidance                |
 | 2     | Clear but unhelpful — names the problem but not the fix               |
@@ -218,7 +218,7 @@ Even if the system is usable without docs, help should be easy to find, task-foc
 **Scoring**:
 
 | Score | Criteria                                                   |
-|-------|------------------------------------------------------------|
+| ----- | ---------------------------------------------------------- |
 | 0     | No help available anywhere                                 |
 | 1     | Help exists but hard to find or irrelevant                 |
 | 2     | Basic help — FAQ or docs exist, not contextual             |
@@ -232,7 +232,7 @@ Even if the system is usable without docs, help should be easy to find, task-foc
 **Total possible**: 40 points (10 heuristics × 4 max)
 
 | Score Range | Rating     | What It Means                                          |
-|-------------|------------|--------------------------------------------------------|
+| ----------- | ---------- | ------------------------------------------------------ |
 | 36–40       | Excellent  | Minor polish only — ship it                            |
 | 28–35       | Good       | Address weak areas, solid foundation                   |
 | 20–27       | Acceptable | Significant improvements needed before users are happy |
@@ -246,7 +246,7 @@ Even if the system is usable without docs, help should be easy to find, task-foc
 Tag each individual issue found during scoring with a priority level:
 
 | Priority | Name     | Description                                | Action                                  |
-|----------|----------|--------------------------------------------|-----------------------------------------|
+| -------- | -------- | ------------------------------------------ | --------------------------------------- |
 | **P0**   | Blocking | Prevents task completion entirely          | Fix immediately — this is a showstopper |
 | **P1**   | Major    | Causes significant difficulty or confusion | Fix before release                      |
 | **P2**   | Minor    | Annoyance, but workaround exists           | Fix in next pass                        |

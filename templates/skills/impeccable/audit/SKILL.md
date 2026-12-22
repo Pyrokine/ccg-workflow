@@ -160,7 +160,7 @@ with `polish` when fixes were recommended.
 
 After presenting the summary, tell the user:
 
-> Use `/ccg:frontend-design` with these playbooks one at a time, together, or in the order you prefer.
+> Use the `frontend-design` skill with these playbooks one at a time, together, or in the order you prefer.
 >
 > Apply the `audit` playbook again after fixes to compare the score.
 

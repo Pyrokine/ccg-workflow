@@ -289,4 +289,3 @@ resources:
   - 指标监控 (Prometheus)
   - 分布式追踪 (Jaeger)
 ```
-

@@ -1,8 +1,8 @@
 ---
 name: teach-impeccable
 description: >-
-  One-time setup that gathers design context for your project and saves it to your AI config file. Run
-  once to establish persistent design guidelines.
+  Gather design context for the project and save it to .impeccable.md. Optionally include the same
+  guidelines in CLAUDE.md.
 user-invocable: false
 ---
 

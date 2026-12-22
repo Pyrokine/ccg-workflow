@@ -5,7 +5,7 @@
 Timing matters more than easing. These durations feel right for most UI:
 
 | Duration      | Use Case            | Examples                           |
-|---------------|---------------------|------------------------------------|
+| ------------- | ------------------- | ---------------------------------- |
 | **100-150ms** | Instant feedback    | Button press, toggle, color change |
 | **200-300ms** | State changes       | Menu open, tooltip, hover states   |
 | **300-500ms** | Layout changes      | Accordion, modal, drawer           |
@@ -18,7 +18,7 @@ Timing matters more than easing. These durations feel right for most UI:
 **Don't use `ease`.** It's a compromise that's rarely optimal. Instead:
 
 | Curve           | Use For                      | CSS                              |
-|-----------------|------------------------------|----------------------------------|
+| --------------- | ---------------------------- | -------------------------------- |
 | **ease-out**    | Elements entering            | `cubic-bezier(0.16, 1, 0.3, 1)`  |
 | **ease-in**     | Elements leaving             | `cubic-bezier(0.7, 0, 0.84, 0)`  |
 | **ease-in-out** | State toggles (there → back) | `cubic-bezier(0.65, 0, 0.35, 1)` |

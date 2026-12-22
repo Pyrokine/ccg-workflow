@@ -1,3 +1,27 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{js,ts,jsx,tsx,cjs,cts,mjs,mts,json,css,scss,vue,astro,md,html,yaml,yml,toml}]
+indent_style = space
+indent_size = 2
+max_line_length = 120
+
+[.prettierrc]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.py]
+indent_style = space
+indent_size = 4
+
 [codeagent-wrapper/*.go]
 indent_style = tab
 indent_size = 4

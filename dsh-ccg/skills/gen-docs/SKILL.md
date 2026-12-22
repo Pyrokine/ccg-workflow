@@ -102,7 +102,7 @@ Python 入口按 main.py、**main**.py、cli.py、app.py 或顶层 `if __name__ 
 2. 填充 TODO 标记的内容
 3. 补充设计决策和理由
 4. 添加使用示例
-5. 运行 /ccg:verify-module 校验完整性
+5. 使用 verify-module 技能校验模块完整性
 ```
 
 ## 生成后检查清单

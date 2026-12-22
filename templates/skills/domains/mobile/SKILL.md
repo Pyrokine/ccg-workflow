@@ -25,11 +25,11 @@ disable-model-invocation: false
 
 - View 组件：`struct MyView: View { var body: some View { ... } }`
 - State 管理：
-    - `@State` — 本地状态
-    - `@Binding` — 父子双向绑定
-    - `@StateObject` — 拥有 ObservableObject
-    - `@ObservedObject` — 引用 ObservableObject
-    - `@EnvironmentObject` / `@Environment` — 全局注入
+  - `@State` — 本地状态
+  - `@Binding` — 父子双向绑定
+  - `@StateObject` — 拥有 ObservableObject
+  - `@ObservedObject` — 引用 ObservableObject
+  - `@EnvironmentObject` / `@Environment` — 全局注入
 - ObservableObject：`@Published` 属性自动触发 UI 更新
 - Custom ViewModifier：`struct CardModifier: ViewModifier` + `extension View { func cardStyle() }`
 - 生命周期：`.task { await ... }` / `.onAppear` / `.onDisappear`
@@ -94,24 +94,24 @@ VIPER（复杂场景）：
 
 - Composable：`@Composable fun MyScreen() { ... }`
 - State 管理：
-    - `remember { mutableStateOf(value) }` — 本地状态
-    - `rememberSaveable` — 跨配置变更保存
-    - `derivedStateOf` — 派生状态避免重组
+  - `remember { mutableStateOf(value) }` — 本地状态
+  - `rememberSaveable` — 跨配置变更保存
+  - `derivedStateOf` — 派生状态避免重组
 - LazyColumn：`items(list, key = { it.id })` 提供稳定 key
 - Side Effects：
-    - `LaunchedEffect(key)` — 启动协程
-    - `DisposableEffect(key)` — 清理资源（onDispose）
-    - `SideEffect` — 同步状态到外部
-    - `snapshotFlow { state }` — 监听状态变化转 Flow
+  - `LaunchedEffect(key)` — 启动协程
+  - `DisposableEffect(key)` — 清理资源（onDispose）
+  - `SideEffect` — 同步状态到外部
+  - `snapshotFlow { state }` — 监听状态变化转 Flow
 - Navigation：`NavHost` + `composable(route)` + `navController.navigate()`
 - Custom Modifier：`fun Modifier.myModifier(): Modifier = composed { ... }`
 
 ### ViewModel + StateFlow
 
 - StateFlow（推荐替代 LiveData）：
-    - `MutableStateFlow(UiState())` + `.asStateFlow()`
-    - `_uiState.update { it.copy(isLoading = true) }`
-    - Compose 中：`val uiState by viewModel.uiState.collectAsState()`
+  - `MutableStateFlow(UiState())` + `.asStateFlow()`
+  - `_uiState.update { it.copy(isLoading = true) }`
+  - Compose 中：`val uiState by viewModel.uiState.collectAsState()`
 - UiState data class：封装 loading / error / data
 
 ### Kotlin Coroutines & Flow
@@ -160,7 +160,7 @@ VIPER（复杂场景）：
 ### React Native vs Flutter
 
 | 维度      | React Native   | Flutter             |
-|-----------|----------------|---------------------|
+| --------- | -------------- | ------------------- |
 | 语言      | TypeScript     | Dart                |
 | 渲染      | 原生组件(桥接) | 自绘引擎(Skia)      |
 | 性能      | 接近原生       | 接近原生            |
@@ -182,8 +182,8 @@ VIPER（复杂场景）：
 
 - Widget：StatelessWidget / StatefulWidget + `setState`
 - 状态管理：
-    - Provider：`ChangeNotifier` + `Consumer` / `context.watch`
-    - Riverpod（推荐）：`FutureProvider` / `StateNotifierProvider` + `ref.watch`
+  - Provider：`ChangeNotifier` + `Consumer` / `context.watch`
+  - Riverpod（推荐）：`FutureProvider` / `StateNotifierProvider` + `ref.watch`
 - Navigation：go_router（`GoRoute` + `context.go/push/pop`）
 - 原生桥接：`MethodChannel` + Platform Channels（iOS Swift / Android Kotlin）
 - 性能：`const` 构造函数 / `ListView.builder` / `RepaintBoundary` / `ValueKey`
@@ -191,7 +191,7 @@ VIPER（复杂场景）：
 ### 选型建议
 
 | 场景              | 推荐         | 理由           |
-|-------------------|--------------|----------------|
+| ----------------- | ------------ | -------------- |
 | 团队有 Web 背景   | React Native | 学习成本低     |
 | 追求极致性能/动画 | Flutter      | 自绘引擎 60fps |
 | UI 高度定制       | Flutter      | 完全控制渲染   |
@@ -212,7 +212,7 @@ VIPER（复杂场景）：
 ## 通用最佳实践
 
 | 实践       | 说明                                        |
-|------------|---------------------------------------------|
+| ---------- | ------------------------------------------- |
 | MVVM 架构  | 分离 UI / 业务逻辑 / 数据层                 |
 | 依赖注入   | Hilt(Android) / Protocol(iOS) / Context(RN) |
 | 响应式状态 | StateFlow / Combine / Hooks / Riverpod      |

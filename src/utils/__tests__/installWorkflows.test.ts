@@ -174,7 +174,7 @@ describe('syncRoutingTemplates', () => {
     const reviewStrategy = readFileSync(join(tmpDir, '.ccg', 'engine', 'strategies', 'review-audit.md'), 'utf-8')
     expect(reviewStrategy).toContain(`Read("${installedCcgDir}/engine/model-router.md")`)
     for (const file of collectMdFiles(join(tmpDir, '.ccg', 'engine'))) {
-      expect(readFileSync(file, 'utf-8'), file).not.toMatch(/(?:~|\/home\/py)\/\.claude/)
+      expect(readFileSync(file, 'utf-8'), file).not.toMatch(/(?:~|\/home\/[^/\s]+)\/\.claude/)
     }
     expect(await fs.pathExists(join(tmpDir, '.ccg', 'prompts', 'grok', 'analyzer.md'))).toBe(true)
     expect(await fs.pathExists(join(tmpDir, '.ccg', 'prompts', 'opencode', 'analyzer.md'))).toBe(true)

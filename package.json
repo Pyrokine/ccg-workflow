@@ -82,6 +82,7 @@
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "pnpm build",
     "test": "vitest run",
+    "test:format": "node --test formatting.test.mjs",
     "lint": "eslint src",
     "lint:css": "stylelint \"templates/**/*.css\"",
     "lint:fix": "eslint src --fix",

@@ -48,14 +48,22 @@ missing release details. Automatic changelog consumption requires a separate wor
 
 ## Candidate scope and commit structure
 
-Before staging, record the base commit, existing staged/unstaged/untracked changes, included files, excluded files, and
-planned commit groups. Preserve work owned by others and existing local state. Include new files needed by an
-entrypoint, workflow, interface, or helper, together with their transitive dependencies.
+An explicit request to prepare or start a release authorizes staging the agreed changes and creating local candidate commits
+on the working branch. A readiness check or a request for a plan is read-only. Honor any narrower scope or earlier stop
+specified by the user.
 
-Each implementation commit contains one reviewable concern, its tests, and directly related documentation. Separate
-upstream integration, dependency and CI updates, bug fixes, and mechanical cleanup when independently reviewable. Keep
-complete functions and test cases together. Deliver an interface with its implementation and a helper with its first
-consumer. Order dependent groups so each intermediate commit builds and passes its affected checks.
+Before staging, record the base commit, existing staged, unstaged and untracked changes, and which files belong to the
+release. Preserve unrelated work and its staging state. Review the subjects and diffs of recent comparable releases, then
+inspect the entire candidate, including new files and transitive dependencies.
+
+Group changes by the behavior a reviewer can verify from entrypoint to result. Include the implementation, registration,
+configuration, tests, documentation and follow-up fixes for that behavior in one commit whenever the size limit permits.
+Use the file inventory and test batches to check coverage, not to set the commit count. Combine groups that deliver the
+same result. If the count is unusually high, review what justifies each separate commit before staging.
+
+Keep independent changes separate. When a feature needs multiple commits, put shared dependencies before their consumers
+and keep functions and test cases intact. Deliver an interface with its implementation and a helper with its first
+consumer. Each intermediate commit must build and pass its affected checks.
 
 Each commit has a hard limit of 5,000 added plus deleted lines. Plan for at most 4,700 lines, leaving at least 300 lines
 of margin. Count the complete candidate commit, including new files, generated files, and lockfiles. Before a new
@@ -65,14 +73,18 @@ original commit's changes and the staged update. Check the resulting commit with
 separately. Choose the number of groups from semantic boundaries and dependencies, not a fixed group count.
 
 Complete implementation commits before the final, separate version-metadata commit. That commit contains only version
-declarations, matching version assertions, plugin metadata, release notes, and current-version documentation. Inspect
-each complete diff and the commit sequence; every subject must describe its contents. Record intermediate check
-evidence, not just the proposed grouping.
+declarations, matching version assertions, plugin metadata, release notes, and current-version documentation.
 
-Obtain explicit approval for committing, pushing, tagging, and Release changes before those actions. Bind remote
-approval to the release version, final full Git SHA, repository, target branch/tag, and intended published objects. A
-candidate change outside approved scope pauses the affected remote stage until its scope and approval are updated. Reuse
-valid approval for the same candidate, scope, and target; do not ask repeatedly for unchanged actions.
+Review the actual sequence with `git log --reverse --stat <base>..HEAD` and each full diff with `git show <commit>`.
+Check subjects, dependencies and feature boundaries. If a fix belongs with an earlier change, regroup only the unpublished
+commits from this release and recheck the affected steps. Compare the final contents and file modes with the validated
+candidate. Record the checks for each intermediate commit.
+
+Release preparation ends after this review. Stop before the first push and present the full commit SHA, commit subjects,
+component versions, verification results, outstanding limitations and proposed remote actions. Obtain explicit approval
+for the repository, SHA, release version, target branches, tag, Release contents and any workflow publications, including
+`preset` and Pages. Reuse approval for the same candidate, scope and targets. If any of these change, obtain fresh
+approval for the affected actions before proceeding.
 
 ## Acceptance evidence
 

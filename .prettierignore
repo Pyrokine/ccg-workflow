@@ -1,0 +1,33 @@
+# Dependencies, build output and caches
+node_modules/
+dist/
+target/
+out/
+coverage/
+test-output/
+.nyc_output/
+.ruff_cache/
+__pycache__/
+**/.vitepress/cache/
+**/.vitepress/dist/
+
+# Local task data, editor settings and private tools
+.ccg/
+.claude/
+.*-cc/
+.idea/
+.vscode/
+.ace-tool/
+.magi/
+.spec-workflow/
+openspec/
+
+# Generated lockfiles and minified assets
+pnpm-lock.yaml
+package-lock.json
+npm-shrinkwrap.json
+yarn.lock
+bun.lock
+bun.lockb
+*.min.js
+*.min.css

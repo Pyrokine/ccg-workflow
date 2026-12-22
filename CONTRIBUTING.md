@@ -4,16 +4,17 @@
 
 ### Prerequisites
 
-- Node.js 22.13+ or 24.19.0+; see `.node-version`
-- pnpm 11 through Corepack
+- Node.js 22.x starting at 22.13.0, or 24.19.0 and later; see [`.node-version`](./.node-version)
+- The pnpm version pinned by `packageManager` in [`package.json`](./package.json)
 - Go 1.26+ when changing `codeagent-wrapper`
 
 ### Build and test
 
+If you use Corepack to manage pnpm, run `corepack enable` before the first install.
+
 ```bash
 git clone https://github.com/Pyrokine/ccg-workflow.git
 cd ccg-workflow
-corepack enable
 pnpm install --frozen-lockfile
 pnpm build
 pnpm test
@@ -43,6 +44,21 @@ Use these commit prefixes: `feat`, `fix`, `docs`, `test`, `refactor`, and `chore
 
 A pull request should address one concern, include tests for changed behavior, and explain any user-visible
 compatibility effect.
+
+## Formatting
+
+Use `pnpm exec prettier --write path/to/file` to format a single supported file. Run `pnpm test:format` to check the
+formatting rules. `pnpm format` and `pnpm format:check` target TypeScript and TSX under `src/` and root JSON and
+JavaScript files. For Markdown, run `pnpm exec prettier --check README.md README.zh-CN.md` directly.
+
+Prettier reads [`.prettierrc`](./.prettierrc) and [`.editorconfig`](./.editorconfig): two spaces, a 120-column target,
+single quotes and no semicolons in TypeScript. JavaScript keeps semicolons. Markdown preserves paragraph line breaks and
+fenced code. [`.prettierignore`](./.prettierignore) excludes dependencies, build output, caches, lockfiles and local
+tool data. Use `gofmt` with tabs for Go. ESLint and Stylelint check code quality separately.
+
+In JetBrains IDEs, use the project's `node_modules/prettier` with Automatic configuration. Enable Prettier on save and
+for Reformat Code. Use native formatting on save for Go, Python, shell, TOML and XML. Keep Optimize imports and Rearrange
+entries enabled and leave `.idea/` untracked.
 
 ## Required checks
 
@@ -76,8 +92,10 @@ source tree.
 
 ## Releases
 
-Maintainers must follow [RELEASING.md](./RELEASING.md). Committing, pushing, tagging, and changing GitHub Releases
-require explicit approval for that release operation.
+Follow [RELEASING.md](./RELEASING.md). An explicit request to prepare or start a release includes staging the agreed
+changes and creating local candidate commits. Group each feature with its tests, documentation and related fixes. Review
+the actual commits and report the final full SHA before the first push. Obtain explicit approval for the remote actions
+on that SHA. A request to assess readiness or draft a plan is read-only.
 
 ## Reporting issues
 

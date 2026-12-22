@@ -183,8 +183,7 @@ Specific style variant specs with CSS tokens and component patterns:
 
 ## Technique Playbooks
 
-Focused playbooks live under `~/.claude/skills/ccg/impeccable/`. They are supporting references for this skill, not
-standalone slash commands.
+Open `../../impeccable/<playbook>/SKILL.md` relative to this file. These playbooks are part of `frontend-design`.
 
 ### Quality and audit
 

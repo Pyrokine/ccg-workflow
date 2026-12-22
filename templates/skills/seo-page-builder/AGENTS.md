@@ -24,10 +24,10 @@ tool" 从而把头部词挤出正文** —— 最后一条已写进
 0.62%，故「2% 密度」只能指单 token），SERP 问题取自 Google
 autocomplete 与竞品 FAQ schema，禁止模型编 PAA。2026-08-04: Firecrawl MCP / CLI 非必需 ——
 `references/firecrawl-workflow.md` 顶部已备「等价替代链」（exa / grok-search / open-websearch /
-chrome-devtools），研究深度与记录字段不变；装了 Firecrawl 的环境可忽略该节。与 CCG 自带 `domains/seo/seo-growth.md`
-的边界：那份管 **站级增长运营**
-（GSC 诊断、博客选题、多语言批翻、内链、掉量分诊、外链），本技能管 **单张工具页的构建**，两者互补不重叠 ——
-博客与站级优化不要路由到本技能。2026-05-05: 移除对已卸载
+chrome-devtools），研究深度与记录字段不变；装了 Firecrawl 的环境可忽略该节。本技能只负责**单张工具页的构建**，
+GSC 诊断、博客选题、多语言批量翻译、全站内链、流量下降分析和外链等站级工作由项目另行安排
+
+2026-05-05: 移除对已卸载
 `marketing-skills/`
 的普通落地页路由说明，保持本技能只承接 SEO 工具页。2026-05-05: 新增 SEO 资料引用库 reference，集中收纳 Google、Moz、Backlinko
 与算法解读资料供后续调用。2026-05-05: 将 Google/Moz/Backlinko 标准校准纳入 reference

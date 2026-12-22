@@ -289,7 +289,7 @@ select = ["E", "F", "I"]
 ## 常用库
 
 | 库             | 用途        |
-|----------------|-------------|
+| -------------- | ----------- |
 | requests/httpx | HTTP 客户端 |
 | aiohttp        | 异步 HTTP   |
 | SQLAlchemy     | ORM         |

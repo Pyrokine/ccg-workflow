@@ -12,17 +12,6 @@ export default tseslint.config(
       'no-control-regex': 'warn',
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
-      'no-multiple-empty-lines': ['warn', { max: 1, maxEOF: 0, maxBOF: 0 }],
-      'lines-between-class-members': ['warn', 'always', { exceptAfterSingleLine: true }],
-      'padding-line-between-statements': [
-        'warn',
-        { blankLine: 'always', prev: 'import', next: '*' },
-        { blankLine: 'any', prev: 'import', next: 'import' },
-      ],
-      'keyword-spacing': ['warn', { before: true, after: true }],
-      'space-infix-ops': 'warn',
-      'space-before-blocks': 'warn',
-      'brace-style': ['warn', '1tbs', { allowSingleLine: false }],
       '@typescript-eslint/member-ordering': [
         'warn',
         {
@@ -47,6 +36,7 @@ export default tseslint.config(
   },
   {
     files: [
+      'formatting.test.mjs',
       'src/**/*.ts',
       'templates/hooks/**/*.js',
       'templates/skills/**/*.js',
