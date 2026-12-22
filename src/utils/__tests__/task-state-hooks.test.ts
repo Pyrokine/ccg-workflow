@@ -541,6 +541,366 @@ describe('persistent task state controller', () => {
     }
   })
 
+  it.each([
+    ['mutation', false],
+    ['snapshot', false],
+    ['mutation', true],
+    ['snapshot', true],
+  ] as const)(
+    'handles a guard removed during %s path validation; replaced parent=%s',
+    async (operation, replaceParent) => {
+      const root = await createProject()
+      startTask(root, 'released-guard-task')
+      const guardPath = join(root, '.ccg', 'state.guard')
+      const outside = join(root, 'external-runtime')
+      await fs.ensureDir(guardPath)
+      await fs.outputFile(join(outside, 'preserved.txt'), 'preserved\n')
+      const script = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const [root, hooks, sessionKey, operation, replaceParent] = process.argv.slice(1);
+      const ccg = path.join(root, '.ccg');
+      const guard = path.join(ccg, 'state.guard');
+      const realpath = fs.realpathSync;
+      let removed = false;
+      let entered = false;
+      fs.realpathSync = (file, ...args) => {
+        if (file === guard && !removed) {
+          removed = true;
+          fs.rmdirSync(guard);
+          if (replaceParent === 'true') {
+            fs.renameSync(ccg, ccg + '-saved');
+            fs.symlinkSync(path.join(root, 'external-runtime'), ccg, 'junction');
+          }
+        }
+        return realpath(file, ...args);
+      };
+      let result;
+      try {
+        if (operation === 'mutation') {
+          require(path.join(hooks, 'task-state-store.js')).withStateLock(root, () => { entered = true; });
+          result = { kind: 'ok' };
+        } else {
+          result = require(path.join(hooks, 'task-utils.js')).buildTaskSnapshot(root, {
+            mode: 'session', role: 'all', sessionKey
+          });
+        }
+      } catch (error) {
+        result = { kind: 'invalid', code: error.code };
+      }
+      process.stdout.write(JSON.stringify({ removed, entered, kind: result.kind, code: result.code }));
+    `
+      const child = spawnSync(
+        process.execPath,
+        ['-e', script, root, hooksDir, DEFAULT_SESSION_KEY, operation, String(replaceParent)],
+        { encoding: 'utf8' }
+      )
+      expect(child.status).toBe(0)
+      expect(child.stderr).toBe('')
+      const result = JSON.parse(child.stdout) as JsonObject
+      expect(result).toMatchObject({ removed: true, entered: operation === 'mutation' && !replaceParent })
+      expect(result.kind).toBe(replaceParent ? 'invalid' : 'ok')
+      if (replaceParent) {
+        expect(result.code).toBe(operation === 'mutation' ? 'PATH_INVALID' : 'STATE_PATH_INVALID')
+      } else {
+        expect(resolve(root)).toMatchObject({ kind: 'active', activeTaskId: 'released-guard-task' })
+        expect(await fs.pathExists(guardPath)).toBe(false)
+        expect(await fs.pathExists(join(root, '.ccg', 'state.lock'))).toBe(false)
+      }
+      expect(await fs.readdir(outside)).toEqual(['preserved.txt'])
+      expect(await fs.readFile(join(outside, 'preserved.txt'), 'utf8')).toBe('preserved\n')
+    }
+  )
+
+  it.each(['empty', 'dead-owner'])(
+    'recovers a stale %s guard and releases it after rejected mutations',
+    async (kind) => {
+      const root = await createProject()
+      startTask(root, 'guard-recovery-task')
+      const expected = currentExpected(root, true)
+      const guardPath = join(root, '.ccg', 'state.guard')
+      await fs.ensureDir(guardPath)
+      if (kind === 'dead-owner') {
+        const nonce = randomUUID()
+        await fs.outputJson(join(guardPath, `${nonce}.json`), {
+          pid: spawnSync(process.execPath, ['-e', '']).pid,
+          nonce,
+        })
+      }
+      const oldTime = new Date(Date.now() - 31_000)
+      await fs.utimes(guardPath, oldTime, oldTime)
+      expectSuccess(
+        runController(root, 'checkpoint', {
+          expected,
+          currentPhase: 'recovered',
+          nextAction: 'Continue recovered task',
+          gate: null,
+        })
+      )
+      expectFailure(
+        runController(root, 'checkpoint', {
+          expected,
+          currentPhase: 'stale',
+          nextAction: 'Must retain current task',
+          gate: null,
+        }),
+        'TASK_REVISION_CONFLICT'
+      )
+      expect(await fs.pathExists(guardPath)).toBe(false)
+      expect(await fs.pathExists(join(root, '.ccg', 'state.lock'))).toBe(false)
+      expect((await fs.readdir(join(root, '.ccg'))).filter((name) => name.startsWith('.state-guard-'))).toEqual([])
+    }
+  )
+
+  it.each(['before-read', 'after-lock-check'])(
+    'waits for a short checkpoint that starts %s and reads its coherent documents',
+    async (timing) => {
+      const root = await createProject()
+      startTask(root, 'short-checkpoint')
+      const expected = currentExpected(root, true)
+      const script = `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const [root, hooks, sessionKey, timing] = process.argv.slice(1);
+        if (timing === 'after-lock-check') {
+          fs.writeFileSync(path.join(root, 'writer-prepared'), 'ready');
+          const deadline = Date.now() + 5000;
+          while (!fs.existsSync(path.join(root, 'reader-start'))) {
+            if (Date.now() >= deadline) throw new Error('Snapshot reader did not start');
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+          }
+        }
+        const rename = fs.renameSync;
+        fs.renameSync = (source, target, ...args) => {
+          if (target === path.join(root, '.ccg/tasks/short-checkpoint/requirements.md')) {
+            fs.writeFileSync(path.join(root, 'writer-ready'), 'ready');
+            const deadline = Date.now() + 5000;
+            while (!fs.existsSync(path.join(root, 'reader-waiting'))) {
+              if (Date.now() >= deadline) throw new Error('Snapshot reader did not reach the barrier');
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+            }
+            if (timing === 'before-read') {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 750);
+            }
+          }
+          return rename(source, target, ...args);
+        };
+        const controller = path.join(hooks, 'task-state.js');
+        process.argv = [process.execPath, controller, 'checkpoint', '--root', root, '--session-key', sessionKey];
+        require('node:module').runMain();
+      `
+      const writer = spawn(process.execPath, ['-e', script, root, hooksDir, DEFAULT_SESSION_KEY, timing], {
+        cwd: root,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const completed = new Promise<{ status: number | null; stdout: string; stderr: string }>(
+        (resolveWriter, rejectWriter) => {
+          let stdout = ''
+          let stderr = ''
+          writer.stdout.on('data', (chunk) => {
+            stdout += chunk
+          })
+          writer.stderr.on('data', (chunk) => {
+            stderr += chunk
+          })
+          writer.on('error', rejectWriter)
+          writer.on('close', (status) => resolveWriter({ status, stdout, stderr }))
+        }
+      )
+      const requirements = '# Requirements\n\nPreserve the newly committed target and limits.\n'
+      writer.stdin.end(
+        JSON.stringify({
+          expected,
+          currentPhase: 'validation',
+          nextAction: 'Validate the committed target',
+          gate: null,
+          requirements,
+        })
+      )
+      try {
+        const deadline = Date.now() + 5000
+        const readyFile = timing === 'before-read' ? 'writer-ready' : 'writer-prepared'
+        while (!(await fs.pathExists(join(root, readyFile)))) {
+          if (Date.now() >= deadline) {
+            throw new Error('Checkpoint writer did not reach the barrier')
+          }
+          await new Promise((resolveWait) => setTimeout(resolveWait, 5))
+        }
+        const readerScript = `
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const [root, hooks, sessionKey, timing] = process.argv.slice(1);
+          const { buildTaskSnapshot } = require(path.join(hooks, 'task-utils.js'));
+          const wait = Atomics.wait;
+          const exists = fs.existsSync;
+          let started = false;
+          fs.existsSync = (file) => {
+            const result = exists(file);
+            if (!started && timing === 'after-lock-check' && file === path.join(root, '.ccg/state.guard')) {
+              started = true;
+              fs.writeFileSync(path.join(root, 'reader-start'), 'start');
+              const deadline = Date.now() + 5000;
+              while (!exists(path.join(root, 'writer-ready'))) {
+                if (Date.now() >= deadline) throw new Error('Checkpoint writer did not start');
+                wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+              }
+            }
+            return result;
+          };
+          let waited = false;
+          Atomics.wait = (...args) => {
+            waited = true;
+            fs.writeFileSync(path.join(root, 'reader-waiting'), 'waiting');
+            return wait(...args);
+          };
+          const open = fs.openSync;
+          let documentsRead = 0;
+          let documentsLocked = false;
+          let transactionRead = false;
+          fs.openSync = (file, ...args) => {
+            if (file === path.join(root, '.ccg/transaction.json')) transactionRead = true;
+            if (file === path.join(root, '.ccg/tasks/short-checkpoint/requirements.md')) {
+              documentsRead += 1;
+              documentsLocked ||= exists(path.join(root, '.ccg/state.lock')) || exists(path.join(root, '.ccg/state.guard'));
+            }
+            return open(file, ...args);
+          };
+          const snapshot = buildTaskSnapshot(root, { mode: 'session', role: 'all', sessionKey });
+          process.stdout.write(JSON.stringify({ waited, documentsRead, documentsLocked, transactionRead, snapshot }));
+        `
+        const reader = spawnSync(process.execPath, ['-e', readerScript, root, hooksDir, DEFAULT_SESSION_KEY, timing], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+        expect(reader.status, reader.stderr).toBe(0)
+        expect(reader.stderr).toBe('')
+        const result = JSON.parse(reader.stdout)
+        expect(result).toMatchObject({ waited: true, documentsLocked: false })
+        if (timing === 'after-lock-check') {
+          expect(result.transactionRead).toBe(true)
+        }
+        expect(result.documentsRead).toBeGreaterThan(0)
+        expect(result.snapshot).toMatchObject({
+          kind: 'ok',
+          task: { revision: (expected.taskRevision as number) + 1, nextAction: 'Validate the committed target' },
+          documents: { requirements },
+        })
+        const written = await completed
+        expectSuccess({ ...written, output: JSON.parse(written.stdout) })
+        expect(await fs.pathExists(join(root, '.ccg/state.lock'))).toBe(false)
+        expect(await fs.pathExists(join(root, '.ccg/state.guard'))).toBe(false)
+      } finally {
+        await fs.writeFile(join(root, 'reader-start'), 'release')
+        await fs.writeFile(join(root, 'reader-waiting'), 'release')
+        await completed
+      }
+    }
+  )
+
+  it.each(['prepare', 'release', 'rotate'])('bounds contention separately from guard preparation: %s', async (mode) => {
+    const root = await createProject()
+    const script = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const { randomUUID } = require('node:crypto');
+      const [root, hooks, mode] = process.argv.slice(1);
+      const guard = path.join(root, '.ccg/state.guard');
+      let now = Date.now();
+      const start = now;
+      Date.now = () => now;
+      let owner;
+      function publish() {
+        const nonce = randomUUID();
+        fs.mkdirSync(guard, { recursive: true });
+        owner = path.join(guard, nonce + '.json');
+        fs.writeFileSync(owner, JSON.stringify({ nonce, pid: process.pid }));
+      }
+      if (mode !== 'prepare') publish();
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (String(to).includes('.state-guard-')) now += 1000;
+        return rename(from, to);
+      };
+      Atomics.wait = (_buffer, _index, _value, ms) => {
+        now += ms;
+        if (now - start > 6000) throw new Error('Queue never timed out');
+        if (mode === 'rotate' || (mode === 'release' && now - start >= 3000)) {
+          fs.unlinkSync(owner);
+          fs.rmdirSync(guard);
+          if (mode === 'rotate') publish();
+        }
+      };
+      let result;
+      try {
+        result = require(path.join(hooks, 'task-state-store.js')).withStateLock(root, () => 'acquired');
+      } catch (error) {
+        result = error.code;
+      }
+      process.stdout.write(JSON.stringify({ result, elapsed: now - start, live: !!owner && fs.existsSync(owner) }));
+    `
+    const result = spawnSync(process.execPath, ['-e', script, root, hooksDir, mode], { encoding: 'utf8' })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      result: mode === 'rotate' ? 'LOCK_TIMEOUT' : 'acquired',
+      elapsed: { prepare: 1000, release: 3000, rotate: 5000 }[mode],
+      live: mode === 'rotate',
+    })
+    expect((await fs.readdir(join(root, '.ccg'))).filter((name) => name.startsWith('.state-guard-'))).toEqual([])
+    expect(await fs.pathExists(join(root, '.ccg/state.lock'))).toBe(false)
+  })
+
+  it('preserves a live guard owner and rejects snapshots before the state lock is published', async () => {
+    const root = await createProject()
+    startTask(root, 'guarded-task')
+    const expected = currentExpected(root, true)
+    const guardPath = join(root, '.ccg', 'state.guard')
+    const nonce = randomUUID()
+    const owner = { pid: process.pid, nonce }
+    await fs.outputJson(join(guardPath, `${nonce}.json`), owner)
+    const oldTime = new Date(Date.now() - 31_000)
+    await fs.utimes(guardPath, oldTime, oldTime)
+    const hook = hookOutput(
+      runHook(root, 'subagent-context.js', {
+        cwd: root,
+        tool_name: 'Agent',
+        tool_input: { name: 'implementer', prompt: 'Implement assigned files' },
+      })
+    )
+    expect(hook.permissionDecisionReason).toContain('LOCK_TIMEOUT')
+    expectFailure(
+      runController(root, 'checkpoint', {
+        expected,
+        currentPhase: 'locked',
+        nextAction: 'Wait',
+        gate: null,
+      }),
+      'LOCK_TIMEOUT'
+    )
+    expect(await fs.readJson(join(guardPath, `${nonce}.json`))).toEqual(owner)
+    expect(await fs.pathExists(join(root, '.ccg', 'state.lock'))).toBe(false)
+    expect((await fs.readdir(join(root, '.ccg'))).filter((name) => name.startsWith('.state-guard-'))).toEqual([])
+  })
+
+  it('rejects a symlinked guard without modifying its target', async () => {
+    const root = await createProject()
+    startTask(root, 'guard-path-task')
+    const expected = currentExpected(root, true)
+    const target = join(root, 'external-guard')
+    await fs.outputFile(join(target, 'preserved.txt'), 'preserved\n')
+    await fs.symlink(target, join(root, '.ccg', 'state.guard'), 'junction')
+    expectFailure(
+      runController(root, 'checkpoint', {
+        expected,
+        currentPhase: 'invalid',
+        nextAction: 'Must preserve target',
+        gate: null,
+      }),
+      'PATH_INVALID'
+    )
+    expect(await fs.readFile(join(target, 'preserved.txt'), 'utf8')).toBe('preserved\n')
+    expect(currentExpected(root, true)).toEqual(expected)
+  })
+
   it('does not remove a stale-looking lock owned by a live process', async () => {
     const root = await createProject()
     startTask(root, 'locked-task')

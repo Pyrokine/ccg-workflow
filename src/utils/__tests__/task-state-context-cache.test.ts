@@ -5,6 +5,7 @@ import {
   createProject,
   currentExpected,
   DEFAULT_SESSION_KEY,
+  expectFailure,
   expectSuccess,
   finishActive,
   hookOutput,
@@ -80,7 +81,34 @@ describe('authority output reuse', () => {
     expect(ordinary(root)).not.toContain('Complete restored-contract')
   })
 
-  it('refreshes full content on user prompts and actual external returns', async () => {
+  it.each(['PostToolUse', 'PostToolUseFailure'])('reuses an unchanged contract after %s', async (event) => {
+    const root = await createProject()
+    startTask(root, 'cached-return')
+    const initial = ordinary(root)
+    const returned = hookOutput(
+      runHook(root, 'workflow-state.js', {
+        cwd: root,
+        hook_event_name: event,
+        tool_name: 'Agent',
+        tool_response: { result: 'Finished' },
+      })
+    ).additionalContext as string
+    expect(Buffer.byteLength(returned)).toBeLessThan(Buffer.byteLength(initial))
+    expect(returned).toContain('Task: cached-return')
+    expect(returned).not.toContain('Complete cached-return')
+    updateRequirements(root, '# Requirements\n\nPreserve the changed return contract.\n')
+    const changed = hookOutput(
+      runHook(root, 'workflow-state.js', {
+        cwd: root,
+        hook_event_name: event,
+        tool_name: 'Agent',
+        tool_response: { result: 'Finished' },
+      })
+    ).additionalContext as string
+    expect(changed).toContain('Preserve the changed return contract')
+  })
+
+  it('restores full content on prompts and gives unchanged external returns current state', async () => {
     const root = await createProject()
     startTask(root, 'event-contract')
     ordinary(root)
@@ -93,7 +121,12 @@ describe('authority output reuse', () => {
           tool_response: { result: 'Finished' },
         })
       )
-      expect(output.additionalContext).toContain('Complete event-contract')
+      if (event === 'UserPromptSubmit') {
+        expect(output.additionalContext).toContain('Complete event-contract')
+      } else {
+        expect(output.additionalContext).toContain('Task: event-contract')
+        expect(output.additionalContext).not.toContain('Complete event-contract')
+      }
       expect(ordinary(root)).not.toContain('Complete event-contract')
     }
     const agent = hookOutput(
@@ -158,6 +191,60 @@ describe('authority output reuse', () => {
     expect(context).not.toContain('Complete temporary-child')
     expect(resolve(root).activeTaskId).toBe('return-parent')
   })
+
+  it('refreshes authority when task scope changes without changing task identity', async () => {
+    const root = await createProject()
+    startTask(root, 'updated-metadata')
+    const expected = currentExpected(root, true)
+    ordinary(root)
+    const request = {
+      expected,
+      currentPhase: 'pipeline-analysis',
+      nextAction: 'Wait for accepted pipeline results',
+      gate: null,
+      title: 'Pipeline causality analysis',
+      scope: 'Use saved evidence and platform pipelines; preserve the released machines',
+    }
+    const updated = expectSuccess(runController(root, 'checkpoint', request))
+    expect(updated.task).toMatchObject({
+      id: 'updated-metadata',
+      revision: 2,
+      title: request.title,
+      scope: request.scope,
+    })
+    expect(updated.binding).toMatchObject({ revision: expected.bindingRevision, activeTaskId: expected.activeTaskId })
+    const context = ordinary(root)
+    expect(context).toContain('Task: Pipeline causality analysis')
+    expect(context).toContain(request.scope)
+    expect(context).toContain('Wait for accepted pipeline results')
+    expect(context).toContain('Complete updated-metadata')
+    const snapshot = expectSuccess(runController(root, 'snapshot', undefined, ['--mode', 'session', '--role', 'all']))
+    expect(snapshot.task).toMatchObject({ title: request.title, scope: request.scope })
+    expectFailure(runController(root, 'checkpoint', request), 'TASK_REVISION_CONFLICT')
+    expect((resolve(root).task as Record<string, unknown>).title).toBe(request.title)
+  })
+
+  it.each([{ title: '' }, { title: null }, { title: '界'.repeat(81) }, { scope: '' }, { scope: 'a'.repeat(1025) }])(
+    'rejects invalid metadata before changing the current task: %j',
+    async (metadata) => {
+      const root = await createProject()
+      startTask(root, 'invalid-metadata')
+      const expected = currentExpected(root, true)
+      const task = resolve(root).task
+      expectFailure(
+        runController(root, 'checkpoint', {
+          expected,
+          currentPhase: 'implementation',
+          nextAction: 'Keep current metadata',
+          gate: null,
+          ...metadata,
+        }),
+        'INVALID_REQUEST'
+      )
+      expect(currentExpected(root, true)).toEqual(expected)
+      expect(resolve(root).task).toEqual(task)
+    }
+  )
 
   it('keeps a progress-only revision as short state while preserving the current contract', async () => {
     const root = await createProject()

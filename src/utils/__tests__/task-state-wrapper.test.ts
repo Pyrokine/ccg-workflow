@@ -1,11 +1,14 @@
 import fs from 'fs-extra'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { JsonObject } from './task-state-fixtures'
 import {
   createProject,
   DEFAULT_SESSION_ID,
+  DEFAULT_SESSION_KEY,
   hookOutput,
+  hooksDir,
   linkSpec,
   resolve,
   runHook,
@@ -135,6 +138,60 @@ describe('session and sub-agent Hooks', () => {
     expect(parallelCommandUpdated.match(/<ccg-injected-context>/g)).toHaveLength(2)
     expect(parallelCommandUpdated.match(/Implementation authority/g)).toHaveLength(2)
   })
+
+  it.each(['stop', 'requirements'])(
+    'rejects a whole parallel request when %s changes between contexts',
+    async (change) => {
+      const root = await createProject()
+      const taskId = 'wrapper-context-change'
+      startTask(root, taskId)
+      await fs.outputFile(join(root, '.context/prefs/workflow.md'), '# Current task rules\n')
+      const script = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const [root, hooks, sessionKey, change] = process.argv.slice(1);
+      const { resolveTaskState } = require(path.join(hooks, 'task-utils.js'));
+      const { operationCheckpoint } = require(path.join(hooks, 'task-state-artifacts.js'));
+      const policy = path.join(root, '.context/prefs/workflow.md');
+      const open = fs.openSync;
+      let reads = 0;
+      fs.openSync = (file, ...args) => {
+        if (file === policy && ++reads === 3) {
+          const { stateId, stateRevision, bindingRevision, activeTaskId, taskRevision } = resolveTaskState(root, sessionKey);
+          operationCheckpoint(root, sessionKey, {
+            expected: { stateId, stateRevision, bindingRevision, activeTaskId, taskRevision },
+            currentPhase: 'validation', nextAction: 'Respect the current execution state',
+            ...(change === 'stop'
+              ? { execution: { status: 'stop-requested', reason: 'The current task stopped', resumeCondition: 'New approval' } }
+              : { requirements: '# Updated requirements\\n\\nUse only the current contract.\\n' }),
+          });
+        }
+        return open(file, ...args);
+      };
+      require(path.join(hooks, 'subagent-context.js'));
+    `
+      const result = spawnSync(process.execPath, ['-e', script, root, hooksDir, DEFAULT_SESSION_KEY, change], {
+        encoding: 'utf8',
+        input: JSON.stringify({
+          cwd: root,
+          session_id: DEFAULT_SESSION_ID,
+          tool_name: 'Bash',
+          tool_use_id: 'wrapper-changed-context',
+          tool_input: { command: wrapperCommands(root).parallel },
+        }),
+      })
+      expect(result.status, result.stderr).toBe(0)
+      const output = JSON.parse(result.stdout).hookSpecificOutput
+      expect(output.permissionDecisionReason).toContain(change === 'stop' ? 'TASK_STOP_REQUESTED' : 'STATE_CHANGED')
+      expect(output.updatedInput).toBeUndefined()
+      const workDir = join(root, '.ccg/tasks', taskId, 'work')
+      const registered = await fs.readdir(workDir)
+      expect(registered).toHaveLength(1)
+      const work = await fs.readJson(join(workDir, registered[0]))
+      expect(work.status).toBe('cancelled')
+      expect(work.runs.at(-1)).toMatchObject({ status: 'not-started', stopConfirmation: { writesStopped: true } })
+    }
+  )
 
   it('recognizes env wrapper invocations and rejects a heredoc owned by another command', async () => {
     const root = await createProject()

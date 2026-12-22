@@ -11,6 +11,7 @@ const {
   readState,
   readBinding,
   listTasks,
+  listTaskWorks,
   trackTurn,
   detectLoop,
 } = require('./task-utils.js');
@@ -43,9 +44,28 @@ const {
 const { operationRecover } = require('./task-state-recovery.js');
 const { operationPreflightLegacy, operationMigrateLegacy } = require('./task-state-legacy.js');
 const { operationQuarantineOrphans, operationRestoreOrphans } = require('./task-state-orphans.js');
+const {
+  operationRegisterWork,
+  operationUpdateWork,
+  operationWorkReceipt,
+  operationHandoffWork,
+  operationCleanupWork,
+} = require('./task-state-work.js');
+
+const { inspectDocumentUpdates } = require('./task-utils.js');
 
 function operationResolve(projectRoot, sessionKey) {
   return resolveTaskState(projectRoot, sessionKey);
+}
+
+function operationInspectDocuments(projectRoot, sessionKey, options) {
+  const resolution = options['task-id']
+    ? operationSnapshot(projectRoot, sessionKey, { ...options, mode: 'breadcrumb' }).resolution
+    : resolveTaskState(projectRoot, sessionKey);
+  if (resolution.kind !== 'active') {
+    fail(resolution.code || 'ACTIVE_TASK_CONFLICT', resolution.message || 'Resolve the document source task first');
+  }
+  return { documents: inspectDocumentUpdates(projectRoot, resolution.task) };
 }
 
 function operationSnapshot(projectRoot, sessionKey, options) {
@@ -53,7 +73,15 @@ function operationSnapshot(projectRoot, sessionKey, options) {
   if (!['breadcrumb', 'authority', 'session', 'agent'].includes(mode)) {
     fail('INVALID_REQUEST', `Unsupported snapshot mode: ${mode}`);
   }
-  return buildTaskSnapshot(projectRoot, { mode, role: options.role || 'unknown', sessionKey });
+  return buildTaskSnapshot(projectRoot, {
+    mode,
+    role: options.role || 'unknown',
+    sessionKey,
+    target: options['task-id']
+      ? { taskId: options['task-id'], workId: options['work-id'], runId: options['run-id'] }
+      : undefined,
+    agentId: options['agent-id'],
+  });
 }
 
 function operationList(projectRoot, sessionKey) {
@@ -73,27 +101,49 @@ function operationList(projectRoot, sessionKey) {
   if (!tasks.ok) {
     fail(tasks.code, tasks.message);
   }
-  if (tasks.orphans.length > 0) {
-    fail('ORPHAN_TASK_DIR', `Task directories without task.json: ${tasks.orphans.join(', ')}`);
-  }
   const { claims } = currentClaims(projectRoot, stateResult.state);
   return {
     state: stateResult.state,
     binding: bindingResult.binding,
-    tasks: tasks.tasks.map((task) => ({
-      id: task.id,
-      title: task.title,
-      revision: task.revision,
-      status: task.status,
-      effectiveStatus:
-        task.status === 'open'
-          ? task.id === bindingResult.binding.activeTaskId
-            ? 'in_progress'
-            : 'suspended'
-          : task.status,
-      claimed: task.status === 'open' && claimOwnersForSession(projectRoot, task, claims, sessionKey).size > 0,
-    })),
-    orphans: [],
+    capabilities: [
+      'background-work-v1',
+      'targeted-task-v1',
+      'project-context-v1',
+      'decision-request-v1',
+      'unattended-interaction-v1',
+      'task-contract-v1',
+    ],
+    tasks: tasks.tasks.map((task) => {
+      const registered = assertStateReadable(listTaskWorks(projectRoot, task.id));
+      return {
+        id: task.id,
+        title: task.title,
+        revision: task.revision,
+        status: task.status,
+        effectiveStatus:
+          task.status === 'open'
+            ? task.id === bindingResult.binding.activeTaskId
+              ? 'in_progress'
+              : 'suspended'
+            : task.status,
+        claimed: task.status === 'open' && claimOwnersForSession(projectRoot, task, claims, sessionKey).size > 0,
+        ...(task.execution ? { executionRequest: task.execution } : {}),
+        ...(task.interactionMode ? { interactionMode: task.interactionMode } : {}),
+        ...(registered.works.length
+          ? {
+              background: registered.works.map((work) => ({
+                workId: work.id,
+                status: work.status,
+                runId: work.currentRunId,
+                execution: work.runs.at(-1).status,
+                stopConfirmed: Boolean(work.runs.at(-1).stopConfirmation),
+              })),
+            }
+          : {}),
+      };
+    }),
+    orphans: tasks.orphans,
+    ...(tasks.orphans.length ? { diagnostics: ['ORPHAN_TASK_DIR'] } : {}),
   };
 }
 
@@ -137,6 +187,9 @@ function execute(operation, options, request) {
   if (operation === 'snapshot') {
     return operationSnapshot(projectRoot, sessionKey, options);
   }
+  if (operation === 'inspect-documents') {
+    return operationInspectDocuments(projectRoot, sessionKey, options);
+  }
   if (operation === 'migrate-state') {
     return operationMigrateState(projectRoot, request);
   }
@@ -148,7 +201,7 @@ function execute(operation, options, request) {
 }
 
 function operationRequiresRequest(operation) {
-  return !['resolve', 'snapshot', 'list', 'preflight-legacy'].includes(operation);
+  return !['resolve', 'snapshot', 'inspect-documents', 'list', 'preflight-legacy'].includes(operation);
 }
 
 function outputSuccess(operation, result) {
@@ -162,7 +215,7 @@ function outputSuccess(operation, result) {
 
 function outputFailure(error) {
   const taskError =
-    error instanceof TaskStateError
+    error instanceof TaskStateError || error?.name === 'ProjectContextError'
       ? error
       : new TaskStateError('IO_ERROR', error instanceof Error ? error.message : String(error), null, 3);
   const output = {
@@ -186,17 +239,25 @@ function main() {
           'Session key: use the SessionStart export CCG_SESSION_KEY; a raw session UUID is invalid',
           'Example: node task-state.js resolve --root /path/to/project --session-key "$CCG_SESSION_KEY"',
           'Without the export: require("./task-utils.js").deriveSessionKey("claude", sessionId)',
-          'Text limits: currentPhase 64 UTF-8 bytes; nextAction 1024 UTF-8 bytes; ' +
+          'Text limits: currentPhase 64 UTF-8 bytes; nextAction 1024 UTF-8 bytes; gate 256 UTF-8 bytes; ' +
             'progress 262144 UTF-8 bytes including the final newline; requirements 8192 bytes including XML escaping',
+          'Checkpoint: provide currentPhase and nextAction; omit gate to retain it, or set it to null to clear it',
           'Phase: use a short phase label and keep the full description in progress',
           'Archive history: write-artifact with kind=research, a new name and content; ' +
             'then update-requirements with current requirements',
           'Progress: archive existing progress as bounded research records; resolve again, ' +
             'then checkpoint a current summary with archive links',
-          'Read-only operations (no stdin): resolve, snapshot, list, preflight-legacy',
+          'Read-only operations (no stdin): resolve, snapshot, inspect-documents, list, preflight-legacy',
+          'Project context: optional task.contextRefs and task.documentUpdates use schema v2; inspect-documents returns current section versions for finish.documentEvidence',
+          'User decisions: checkpoint decisionRequest.questions [{question,basis,change,previousDecision?}] uses schema v2; reuse answered choices and prepare only unresolved changes',
+          'Interaction: user general.interactionMode supplies the installation default; task interactionMode=interactive|unattended overrides it using schema v3; inherited tasks keep their schema',
+          'Unattended: resolve technical choices autonomously, report user-only gaps without modal questions, block only affected work; execution.waiting requires all authorized work to be blocked',
           'JSON request on stdin: start (create), activate, takeover, update-requirements, checkpoint,',
           '  write-artifact, link-spec, unlink-spec, set-spec-evolution, finish, recover, migrate-state,',
-          '  migrate-legacy (migrate), repair-status, quarantine-orphans, restore-orphans, record-turn',
+          '  migrate-legacy (migrate), repair-status, quarantine-orphans, restore-orphans, record-turn,',
+          '  register-work, update-work, work-receipt, handoff-work, cleanup-work',
+          'Background target: {taskId,workId,runId}; expected: {stateId,workRevision}, plus taskRevision for task changes',
+          'Work updates preserve the foreground binding; receipts retain their original run and evidence references',
           'Help: --help, -h (no project, session or stdin required)',
           '',
         ].join('\n')
@@ -233,6 +294,11 @@ const OPERATIONS = Object.assign(Object.create(null), {
   'quarantine-orphans': operationQuarantineOrphans,
   'restore-orphans': operationRestoreOrphans,
   'record-turn': operationRecordTurn,
+  'register-work': operationRegisterWork,
+  'update-work': operationUpdateWork,
+  'work-receipt': operationWorkReceipt,
+  'handoff-work': operationHandoffWork,
+  'cleanup-work': operationCleanupWork,
 });
 
 if (require.main === module) {

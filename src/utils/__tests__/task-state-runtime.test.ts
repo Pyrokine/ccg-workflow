@@ -105,6 +105,7 @@ describe('persistent task state controller', () => {
       if (help) {
         expect(stdout).toContain('Usage: task-state.js')
         expect(stdout).toContain('currentPhase 64 UTF-8 bytes')
+        expect(stdout).toContain('gate 256 UTF-8 bytes')
         expect(stdout).toContain('progress 262144 UTF-8 bytes')
         expect(stdout).toContain('archive existing progress')
       } else {
@@ -179,6 +180,24 @@ describe('persistent task state controller', () => {
       expect(resolve(root)).toMatchObject({ activeTaskId: taskId, task: { currentPhase: '4-development' } })
     }
   )
+
+  it('explains how to shorten a gate without changing the persisted checkpoint', async () => {
+    const root = await createProject()
+    startTask(root, 'checkpoint-gate-length', 'activate', { gate: 'validation_required' })
+    const before = resolve(root)
+    const rejection = expectFailure(
+      runController(root, 'checkpoint', {
+        expected: currentExpected(root, true),
+        currentPhase: 'validation',
+        nextAction: 'Check the current result',
+        gate: '门'.repeat(86),
+      }),
+      'INVALID_REQUEST'
+    )
+    expect(rejection.message).toContain('gate exceeds 256 bytes (actual: 258 UTF-8 bytes)')
+    expect(rejection.message).toContain('keep the details in nextAction or progress')
+    expect(resolve(root)).toEqual(before)
+  })
 
   it('keeps JSON requests mandatory and bounded for mutations', async () => {
     const root = await createProject()

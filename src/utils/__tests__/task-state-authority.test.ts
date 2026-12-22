@@ -201,13 +201,14 @@ describe('session and sub-agent Hooks', () => {
     })
     expect(launch.stdout).toBe('')
 
-    expectSuccess(
-      runController(root, 'update-requirements', {
-        expected: currentExpected(root, true),
-        content: '# Requirements\n\nLATEST_REQUIREMENTS_SENTINEL\n',
-      })
-    )
-    for (const testCase of cases) {
+    for (const [index, testCase] of cases.entries()) {
+      const sentinel = `LATEST_REQUIREMENTS_SENTINEL_${index}`
+      expectSuccess(
+        runController(root, 'update-requirements', {
+          expected: currentExpected(root, true),
+          content: `# Requirements\n\n${sentinel}\n`,
+        })
+      )
       const output = hookOutput(
         runHook(root, 'workflow-state.js', {
           cwd: root,
@@ -218,7 +219,7 @@ describe('session and sub-agent Hooks', () => {
         })
       )
       expect(output.hookEventName).toBe(testCase.event)
-      expect(output.additionalContext).toContain('LATEST_REQUIREMENTS_SENTINEL')
+      expect(output.additionalContext).toContain(sentinel)
       expect(output.additionalContext).toContain(
         'Reject any plan that merges module-alpha, module-beta, or module-gamma'
       )
